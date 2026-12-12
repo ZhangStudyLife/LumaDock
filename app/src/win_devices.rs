@@ -296,34 +296,142 @@ fn media(cmd: &str) -> Result<Value> {
         json!({"playing":playing,"album":props.AlbumTitle()?.to_string(),"title":props.Title()?.to_string(),"artist":props.Artist()?.to_string(),"position":pos as f64/1e7,"duration":dur as f64/1e7}),
     )
 }
-pub fn subscribe(tx: Sender) {
-    std::thread::spawn(move || -> Result<()> {
-        unsafe {
-            windows::Win32::System::WinRT::RoInitialize(
-                windows::Win32::System::WinRT::RO_INIT_MULTITHREADED,
-            )?;
+use windows::core::PCWSTR;
+use windows::Win32::Media::Audio::Endpoints::{
+    IAudioEndpointVolumeCallback, IAudioEndpointVolumeCallback_Impl,
+};
+
+#[windows::core::implement(IAudioEndpointVolumeCallback)]
+struct SoundEvents(Sender);
+impl IAudioEndpointVolumeCallback_Impl for SoundEvents_Impl {
+    fn OnNotify(&self, data: *mut AUDIO_VOLUME_NOTIFICATION_DATA) -> windows::core::Result<()> {
+        if let Some(v) = unsafe { data.as_ref() } {
+            self.0.send(Event::Sound(
+                (v.fMasterVolume * 100.).round() as i32,
+                v.bMuted.as_bool(),
+            ));
         }
-        let manager = Sessions::RequestAsync()?.join()?;
-        let sender = tx.clone();
-        manager.CurrentSessionChanged(&windows::Foundation::TypedEventHandler::new(
-            move |_, _| {
-                sender.send(Event::Activity);
-                Ok(())
-            },
-        ))?;
-        if let Ok(session) = manager.GetCurrentSession() {
-            session.MediaPropertiesChanged(&windows::Foundation::TypedEventHandler::new(
-                move |_, _| {
-                    let tx = tx.clone();
-                    tx.work(|| Ok(Event::Media(media("media")?)));
-                    Ok(())
-                },
-            ))?;
+        Ok(())
+    }
+}
+#[windows::core::implement(IMMNotificationClient)]
+struct Endpoints(mpsc::SyncSender<()>);
+impl IMMNotificationClient_Impl for Endpoints_Impl {
+    fn OnDeviceStateChanged(&self, _: &PCWSTR, _: DEVICE_STATE) -> windows::core::Result<()> {
+        Ok(())
+    }
+    fn OnDeviceAdded(&self, _: &PCWSTR) -> windows::core::Result<()> {
+        Ok(())
+    }
+    fn OnDeviceRemoved(&self, _: &PCWSTR) -> windows::core::Result<()> {
+        Ok(())
+    }
+    fn OnPropertyValueChanged(
+        &self,
+        _: &PCWSTR,
+        _: &windows::Win32::Foundation::PROPERTYKEY,
+    ) -> windows::core::Result<()> {
+        Ok(())
+    }
+    fn OnDefaultDeviceChanged(
+        &self,
+        flow: EDataFlow,
+        role: ERole,
+        _: &PCWSTR,
+    ) -> windows::core::Result<()> {
+        if flow == eRender && role == eMultimedia {
+            let _ = self.0.try_send(());
         }
+        Ok(())
+    }
+}
+fn sound_events(tx: Sender) -> Result<()> {
+    unsafe {
+        windows::Win32::System::WinRT::RoInitialize(
+            windows::Win32::System::WinRT::RO_INIT_MULTITHREADED,
+        )?;
+        let enumerator: IMMDeviceEnumerator =
+            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+        let (signal, rx) = mpsc::sync_channel(1);
+        let outputs: IMMNotificationClient = Endpoints(signal).into();
+        enumerator.RegisterEndpointNotificationCallback(&outputs)?;
+        let cb: IAudioEndpointVolumeCallback = SoundEvents(tx.clone()).into();
         loop {
-            std::thread::park()
+            let vol = enumerator
+                .GetDefaultAudioEndpoint(eRender, eMultimedia)
+                .and_then(|endpoint| endpoint.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None));
+            if let Ok(v) = &vol {
+                v.RegisterControlChangeNotify(&cb)?;
+            }
+            rx.recv()?;
+            if let Ok(v) = vol {
+                let _ = v.UnregisterControlChangeNotify(&cb);
+            }
+            tx.send(Event::Activity);
         }
-    });
+    }
+}
+fn media_events(tx: Sender) -> Result<()> {
+    use windows::Foundation::TypedEventHandler;
+    unsafe {
+        windows::Win32::System::WinRT::RoInitialize(
+            windows::Win32::System::WinRT::RO_INIT_MULTITHREADED,
+        )?;
+    }
+    let manager = Sessions::RequestAsync()?.join()?;
+    let (signal, rx) = mpsc::sync_channel(1);
+    let next = signal.clone();
+    manager.CurrentSessionChanged(&TypedEventHandler::new(move |_, _| {
+        let _ = next.try_send(true);
+        Ok(())
+    }))?;
+    loop {
+        let Ok(session) = manager.GetCurrentSession() else {
+            tx.send(Event::Media(Value::Null));
+            rx.recv()?;
+            continue;
+        };
+        let notify = signal.clone();
+        let properties = session.MediaPropertiesChanged(&TypedEventHandler::new(move |_, _| {
+            let _ = notify.try_send(false);
+            Ok(())
+        }))?;
+        let notify = signal.clone();
+        let playback = session.PlaybackInfoChanged(&TypedEventHandler::new(move |_, _| {
+            let _ = notify.try_send(false);
+            Ok(())
+        }))?;
+        let notify = signal.clone();
+        let timeline =
+            session.TimelinePropertiesChanged(&TypedEventHandler::new(move |_, _| {
+                let _ = notify.try_send(false);
+                Ok(())
+            }))?;
+        loop {
+            tx.send(Event::Media(media("media").unwrap_or_default()));
+            if rx.recv()? {
+                break;
+            }
+        }
+        let _ = session.RemoveMediaPropertiesChanged(properties);
+        let _ = session.RemovePlaybackInfoChanged(playback);
+        let _ = session.RemoveTimelinePropertiesChanged(timeline);
+    }
+}
+pub fn subscribe(tx: Sender) {
+    let audio = tx.clone();
+    std::thread::spawn(move || sound_events(audio));
+    std::thread::spawn(move || media_events(tx));
+}
+pub fn feedback() {
+    use windows_sys::Win32::Media::Audio::{PlaySoundW, SND_ALIAS, SND_ASYNC, SND_NODEFAULT};
+    unsafe {
+        PlaySoundW(
+            wide("SystemDefault").as_ptr(),
+            null_mut(),
+            SND_ALIAS | SND_ASYNC | SND_NODEFAULT,
+        );
+    }
 }
 fn radio(wifi: bool) -> Result<()> {
     let _ = Radio::RequestAccessAsync()?.join()?;

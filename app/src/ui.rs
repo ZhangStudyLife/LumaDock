@@ -171,10 +171,17 @@ impl App {
         }
         self.busy = true;
         let sender = self.sender.clone();
+        let tone = self.cfg.on("volumeFeedback")
+            && (key.starts_with("volume:") || key.starts_with("set:volume:"));
         let key = key.to_owned();
         std::thread::spawn(move || {
             let data = platform::device(&key).unwrap_or_else(|e| json!({"error":e.to_string()}));
-            sender.send(Event::Devices(data))
+            let feedback =
+                tone && data["muted"] == false && data["volume"].as_i64().is_some_and(|v| v > 0);
+            sender.send(Event::Devices(data));
+            if feedback {
+                platform::feedback()
+            }
         });
     }
     fn fetch(&self) {
@@ -227,6 +234,11 @@ impl App {
         self.dirty = true;
         match event {
             Event::Activity => self.refresh(),
+            #[cfg(windows)]
+            Event::Sound(volume, muted) => {
+                self.devices["volume"] = json!(volume);
+                self.devices["muted"] = json!(muted);
+            }
             Event::Devices(val) => {
                 self.busy = false;
                 if let Some(s) = val["error"].as_str() {

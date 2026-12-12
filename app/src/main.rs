@@ -48,6 +48,8 @@ struct Monitor {
 }
 enum Event {
     Devices(Value),
+    #[cfg(windows)]
+    Sound(i32, bool),
     Notice(String),
     Version(Option<update::Release>),
     Progress(String),

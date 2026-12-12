@@ -622,3 +622,10 @@ pub(super) fn themed(path: &str, size: u32) -> Option<Vec<u8>> {
     }
     None
 }
+
+pub fn feedback() {
+    let path = "/usr/share/sounds/freedesktop/stereo/audio-volume-change.oga";
+    if Path::new(path).exists() {
+        let _ = spawn("paplay", &[path]);
+    }
+}
