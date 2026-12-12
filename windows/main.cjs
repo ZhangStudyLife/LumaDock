@@ -300,7 +300,7 @@ function showQuick({ mode, x }, viaCenter = false, dockCalendar = false) {
   quick.focus()
 }
 
-const cache = new Map()
+const icons = require('./icons.cjs')
 const winset = new Set()
 const lower = s => s.toLowerCase()
 
@@ -743,20 +743,8 @@ function change(obj) {
 }
 
 async function icon(entry) {
-  if (cache.has(entry.path)) return cache.get(entry.path)
-  let img
-  try {
-    if (entry.icon) {
-      img = nativeImage.createFromPath(
-        path.join(__dirname, 'personal-icons', path.basename(entry.icon)),
-      )
-    }
-    if (!img || img.isEmpty()) img = await app.getFileIcon(entry.path, { size: 'large' })
-  } catch {}
-  const url = img && !img.isEmpty() ? img.toDataURL() : ''
-  if (cache.size > 150) cache.clear()
-  cache.set(entry.path, url)
-  return url
+  const result=await icons.resolve(entry,prefs,monitor().scaleFactor)
+  return result.png ? 'data:image/png;base64,'+result.png : ''
 }
 
 let rev = 0
@@ -1222,6 +1210,20 @@ function passthrough() {
 }
 
 async function start() {
+  if (smoke && process.argv.includes('--icon-report')) {
+    const running = await host.request('list') || []
+    const samples = new Map(pins.map(item=>[lower(item.target||item.path),{...item,wins:[]}]))
+    for(const w of running){
+      if(!w.path||w.pid===process.pid)continue
+      const key=lower(w.path)
+      if(!samples.has(key))samples.set(key,{path:w.path,name:path.basename(w.path),wins:[]})
+      samples.get(key).wins.push(w)
+    }
+    try {
+      await icons.diagnostics([...samples.values()],prefs,monitor().scaleFactor,app.getPath('userData'),app,nativeImage)
+    } finally {app.quit()}
+    return
+  }
   Menu.setApplicationMenu(null)
   if (fs.existsSync(file)) {
     try {
@@ -1286,6 +1288,7 @@ async function start() {
   for (const ev of ['display-metrics-changed', 'display-added', 'display-removed']) {
     screen.on(ev, () => {
       layout()
+      rebuild()
       hardware.run({ mode: 'brightness' })
     })
   }
@@ -1324,5 +1327,6 @@ app.on('before-quit', () => {
   hotspot.stop()
   connections.stop()
   devices.stop()
+  icons.stop()
   host.stop()
 })

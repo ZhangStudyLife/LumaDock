@@ -1,0 +1,6 @@
+{
+  "Hardware.jsx": {
+    "sha256": "cc4579ab488524d74c109ca7543bf5ebc0f74d6fe7694e9b87e99145a48c2166",
+    "reason": "Device identity, pending brightness and read-only reason from Alpha 6."
+  }
+}

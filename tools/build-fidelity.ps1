@@ -10,6 +10,8 @@ foreach($path in @($stage,$ref)){
   Push-Location $path
   try {
     if($path -eq $stage){
+      Copy-Item "$root/Icons.exe" native/
+      Copy-Item "$root/json-license.txt" licenses/
       npm ci
       if($LASTEXITCODE){throw 'npm ci'}
     } else {

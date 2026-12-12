@@ -1,5 +1,5 @@
 """Assemble the fixed upstream runtime without modifying its branch or a user installation."""
-import io, json, re, shutil, subprocess, sys, zipfile
+import hashlib, io, json, re, shutil, subprocess, sys, zipfile
 from pathlib import Path
 BASE='3520caddaf2f958fad52d388becba942b7446d67'
 stage=Path(sys.argv[1]).resolve()
@@ -12,7 +12,10 @@ if not baseline:
     for source in (stage/'src').rglob('*'):
         if source.is_file():
             current=Path('frontend')/source.relative_to(stage)
-            if source.name!='Hardware.jsx' and source.read_bytes()!=current.read_bytes():
+            relative=source.relative_to(stage/'src').as_posix()
+            exceptions=json.loads(Path('tools/ui-deltas.json').read_text(encoding='utf8'))
+            if source.read_bytes()!=current.read_bytes() and (relative not in exceptions or
+                    hashlib.sha256(current.read_bytes().replace(b'\r\n',b'\n')).hexdigest()!=exceptions[relative]['sha256']):
                 raise ValueError('Unexpected upstream UI change: '+str(current))
             shutil.copyfile(current,source)
     pkg=stage/'package.json'
@@ -65,4 +68,5 @@ s=s[:s.index("  if (smoke) {\n    require('./smoke.cjs')")] + s[s.index("\n}\n\n
 main.write_text(s,encoding='utf8')
 shutil.copyfile('tools/electron-audit.cjs',stage/'audit.cjs')
 pack=stage/'scripts/pack.cjs'
-pack.write_text(pack.read_text(encoding='utf8').replace("'smoke.cjs'","'audit.cjs'"),encoding='utf8')
+extras="'audit.cjs'" if baseline else "'audit.cjs','icons.cjs','native/Icons.exe'"
+pack.write_text(pack.read_text(encoding='utf8').replace("'smoke.cjs'",extras),encoding='utf8')

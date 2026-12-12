@@ -13,7 +13,6 @@ env:
   CARGO_TERM_COLOR: never
 jobs:
   optics:
-    if: github.ref == 'refs/heads/refactor/alpha6'
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
@@ -22,7 +21,9 @@ jobs:
           node-version: 24
       - run: |
           sudo apt-get update
-          sudo apt-get install -y glslang-tools spirv-cross
+          sudo apt-get install -y glslang-tools spirv-cross nlohmann-json3-dev
+          cp -r /usr/include/nlohmann .
+          cp /usr/share/doc/nlohmann-json3-dev/copyright json-license.txt
           python3 tools/translate-lens.py
           node tools/lens-trace.mjs
       - uses: actions/upload-artifact@v4
@@ -31,9 +32,11 @@ jobs:
           path: |
             *.hlsl
             lens-trace.h
+            nlohmann/**
+            json-license.txt
   d3d:
     needs: optics
-    if: github.ref == 'refs/heads/refactor/alpha6'
+    if: github.ref == 'refs/heads/refactor/alpha7'
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
@@ -53,6 +56,7 @@ jobs:
           name: d3d
           path: d3d.zip
   fidelity:
+    needs: optics
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
@@ -61,6 +65,13 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
+      - uses: actions/download-artifact@v4
+        with:
+          name: optics
+      - shell: cmd
+        run: |
+          call "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat"
+          cl /std:c++17 /utf-8 /DUNICODE /D_UNICODE /EHsc /O2 /MT /I. graphics\icon-service.cpp /Fe:Icons.exe
       - run: ./tools/build-fidelity.ps1
         shell: pwsh
       - uses: actions/upload-artifact@v4
@@ -69,12 +80,12 @@ jobs:
           path: fidelity/*
           compression-level: 0
       - uses: actions/upload-artifact@v4
-        if: github.ref == 'refs/heads/refactor/alpha6'
+        if: github.ref == 'refs/heads/refactor/alpha7'
         with:
           name: reference-app
           path: reference-app.zip
       - uses: actions/upload-artifact@v4
-        if: github.ref == 'refs/heads/refactor/alpha6'
+        if: github.ref == 'refs/heads/refactor/alpha7'
         with:
           name: device-probes
           path: devices.zip
