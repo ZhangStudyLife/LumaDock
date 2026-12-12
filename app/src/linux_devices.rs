@@ -207,7 +207,7 @@ fn media() -> Result<Value> {
         &[
             "metadata",
             "--format",
-            "{{title}}\n{{artist}}\n{{mpris:length}}\n{{position}}\n{{mpris:artUrl}}\n{{status}}\n{{album}}",
+            "{{title}}\n{{artist}}\n{{mpris:length}}\n{{position}}\n{{mpris:artUrl}}\n{{status}}\n{{album}}\n{{playerName}}",
         ],
     )?;
     let mut lines = data.lines();
@@ -216,8 +216,13 @@ fn media() -> Result<Value> {
     let number = |s: Option<&str>| s.unwrap_or("0").parse::<f64>().unwrap_or(0.) / 1e6;
     let duration = number(lines.next());
     let pos = number(lines.next());
+    let cover = lines.next();
+    let status = lines.next();
+    let album = lines.next();
+    let source = lines.next().filter(|s| !s.is_empty()).unwrap_or("MPRIS");
     Ok(
-        json!({"title":title,"artist":artist,"duration":duration,"position":pos,"cover":lines.next(),"playing":lines.next()==Some("Playing"),"album":lines.next()}),
+        json!({"source":source,"title":title,"artist":artist,"duration":duration,"position":pos,
+       "cover":cover,"playing":status==Some("Playing"),"album":album,"status":status}),
     )
 }
 static INHIBIT: Mutex<Option<dbus::arg::OwnedFd>> = Mutex::new(None);
@@ -254,13 +259,19 @@ pub fn device(cmd: &str) -> Result<Value> {
         "status" | "controls" => {}
         "volume" if arg.is_empty() => {
             let items = output("pactl", &["list", "short", "sinks"])?;
-            out["volumeList"] = Value::Array(
-                items
-                    .lines()
-                    .filter_map(|l| l.split('\t').nth(1))
-                    .map(|n| json!([n, format!("device:output:{n}")]))
-                    .collect(),
-            );
+            let mut list = Vec::new();
+            let mut playing = Vec::new();
+            for row in items.lines() {
+                let columns: Vec<_> = row.split('\t').collect();
+                if let Some(&id) = columns.get(1) {
+                    if row.ends_with("RUNNING") {
+                        playing.push(id)
+                    }
+                    list.push(json!([id, format!("device:output:{id}")]));
+                }
+            }
+            out["playingOutputs"] = json!(playing);
+            out["volumeList"] = Value::Array(list);
         }
         "output" => {
             output("pactl", &["set-default-sink", arg])?;
@@ -280,7 +291,10 @@ pub fn device(cmd: &str) -> Result<Value> {
         }
         "brightness" if arg.is_empty() => {
             let mut list = vec![];
+            let mut displays = vec![];
             if let Some((_, v, max)) = brightness() {
+                displays.push(json!({"id":"primary","name":"内置显示器","primary":true,"internal":true,"writable":true,
+                    "method":"backlight","value":v*100/max}));
                 list.push(json!([
                     format!("内屏   {}%", v * 100 / max),
                     "system:brightness"
@@ -292,6 +306,18 @@ pub fn device(cmd: &str) -> Result<Value> {
                     .filter_map(|l| l.strip_prefix("Display "))
                     .filter_map(|s| s.parse::<u32>().ok())
                 {
+                    let reading = output(
+                        "ddcutil",
+                        &["--display", &id.to_string(), "getvcp", "10", "--terse"],
+                    )
+                    .ok();
+                    let values = reading.as_deref().and_then(|line| {
+                        let mut entries = line.split_whitespace().rev();
+                        let max = entries.next()?.parse::<i64>().ok()?.max(1);
+                        Some(entries.next()?.parse::<i64>().ok()? * 100 / max)
+                    });
+                    displays.push(json!({"id":format!("ddc-{id}"),"name":format!("显示器 {id}"),"value":values,
+                        "internal":false,"method":"DDC/CI","primary":displays.is_empty(),"writable":values.is_some()}));
                     for change in ["-", "+"] {
                         list.push(json!([
                             format!("DDC/CI 显示器 {id}  {change} 2%"),
@@ -304,6 +330,14 @@ pub fn device(cmd: &str) -> Result<Value> {
                 return Err("未找到支持亮度控制的显示器".into());
             }
             out["brightnessList"] = json!(list);
+            out["displays"] = json!(displays);
+        }
+        "screen-value" => {
+            let (id, value) = arg.split_once(':').ok_or("显示器参数错误")?;
+            let id = id.parse::<u32>()?.to_string();
+            let value = value.parse::<u8>()?.min(100).to_string();
+            output("ddcutil", &["--display", &id, "setvcp", "10", &value])?;
+            return device("brightness");
         }
         "ddc" => {
             let (id, step) = arg.split_once(':').ok_or("显示器错误")?;
@@ -361,6 +395,7 @@ pub fn device(cmd: &str) -> Result<Value> {
         }
         "power" => {
             output("powerprofilesctl", &["set", arg])?;
+            return device("battery");
         }
         "battery" => {
             out["batteryList"] = json!([[output("powerprofilesctl", &["get"])?, "system:battery"]])
@@ -375,6 +410,31 @@ pub fn device(cmd: &str) -> Result<Value> {
                     if state == "enabled" { "off" } else { "on" },
                 ],
             )?;
+        }
+        "wifi-disconnect" => {
+            let links = output(
+                "nmcli",
+                &[
+                    "-t",
+                    "-e",
+                    "no",
+                    "-f",
+                    "IN-USE,DEVICE,SSID",
+                    "device",
+                    "wifi",
+                    "list",
+                    "--rescan",
+                    "no",
+                ],
+            )?;
+            let device = links
+                .lines()
+                .find_map(|line| {
+                    let (device, ssid) = line.strip_prefix("*:")?.split_once(':')?;
+                    (ssid == arg).then_some(device)
+                })
+                .ok_or("网络连接已变更")?;
+            output("nmcli", &["device", "disconnect", device])?;
         }
         "wifi" => {
             let nets = output(
@@ -500,11 +560,25 @@ pub fn device(cmd: &str) -> Result<Value> {
         "screenshot" => spawn("gnome-screenshot", &["-i"])?,
         _ => return Err("设备不支持此操作".into()),
     }
+    if matches!(op, "volume" | "output" | "status") {
+        out["activeOutput"] = json!(output("pactl", &["get-default-sink"]).ok());
+    }
     out["volume"] = json!(volume());
     out["muted"] = json!(
         output("pactl", &["get-sink-mute", "@DEFAULT_SINK@"]).is_ok_and(|s| s.ends_with("yes"))
     );
     out["brightness"] = json!(brightness().map(|(_, v, max)| v * 100 / max));
+    out["awake"] = json!(INHIBIT.lock().unwrap().is_some());
+    out["ac"] = json!(fs::read_dir("/sys/class/power_supply")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .find_map(|f| {
+            if fs::read_to_string(f.path().join("type")).ok()?.trim() != "Mains" {
+                return None;
+            }
+            Some(fs::read_to_string(f.path().join("online")).ok()?.trim() == "1")
+        }));
     out["battery"] = json!(fs::read_dir("/sys/class/power_supply")
         .into_iter()
         .flatten()
@@ -628,4 +702,78 @@ pub fn feedback() {
     if Path::new(path).exists() {
         let _ = spawn("paplay", &[path]);
     }
+}
+
+/// Query the BlueZ device objects once for a coherent paired/connected list.
+pub fn web_bluetooth(action: &str, id: &str) -> Result<Value> {
+    use dbus::arg::PropMap;
+    type Managed = HashMap<dbus::Path<'static>, HashMap<String, PropMap>>;
+    let bus = Bus::new_system()?;
+    let manager = bus.with_proxy("org.bluez", "/", Duration::from_secs(5));
+    if action == "scan" {
+        let _ = output("bluetoothctl", &["--timeout", "4", "scan", "on"]);
+    }
+    let devices = || -> Result<Managed> {
+        let (all,): (Managed,) = manager.method_call(
+            "org.freedesktop.DBus.ObjectManager",
+            "GetManagedObjects",
+            (),
+        )?;
+        Ok(all)
+    };
+    let mut all = devices()?;
+    if !matches!(action, "list" | "scan") {
+        let target = all
+            .iter()
+            .find(|(p, ifaces)| p.to_string() == id && ifaces.contains_key("org.bluez.Device1"))
+            .map(|(p, _)| p.clone())
+            .ok_or("蓝牙设备已离线")?;
+        let method = match action {
+            "pair" => "Pair",
+            "connect" => "Connect",
+            "disconnect" => "Disconnect",
+            _ => return Err("蓝牙操作无效".into()),
+        };
+        let proxy = bus.with_proxy("org.bluez", target, Duration::from_secs(60));
+        let (): () = proxy.method_call("org.bluez.Device1", method, ())?;
+        all = devices()?;
+    }
+    let mut items = vec![];
+    for (path, interfaces) in all {
+        let Some(props) = interfaces.get("org.bluez.Device1") else {
+            continue;
+        };
+        let string = |key: &str| props.get(key).and_then(|v| v.0.as_str());
+        let flag = |key: &str| {
+            props
+                .get(key)
+                .and_then(|v| v.0.as_i64())
+                .is_some_and(|v| v != 0)
+        };
+        let paired = flag("Paired");
+        let connected = flag("Connected");
+        let kind = match string("Icon") {
+            Some("audio-card" | "audio-headset" | "audio-headphones") => "audio",
+            Some("input-keyboard") => "keyboard",
+            Some("input-mouse") => "mouse",
+            Some("phone") => "phone",
+            _ => "other",
+        };
+        items.push(
+            json!({"id":path.to_string(),"name":string("Alias").or_else(||string("Name")),
+             "kind":kind,"connected":connected,"paired":paired,"canConnect":paired && !connected,
+             "canDisconnect":connected,"canPair":!paired && !connected}),
+        );
+    }
+    Ok(json!({"items":items}))
+}
+
+pub fn pick_apps() -> Result<Vec<String>> {
+    Ok(output(
+        "zenity",
+        &["--file-selection", "--multiple", "--separator=\n"],
+    )?
+    .lines()
+    .map(String::from)
+    .collect())
 }

@@ -1,5 +1,5 @@
 use crate::*;
-use paint::{rect, Icons, Op};
+use paint::rect;
 use std::{
     cell::RefCell,
     collections::VecDeque,
@@ -17,6 +17,8 @@ use windows_sys::Win32::{
 };
 #[path = "win_devices.rs"]
 mod devices;
+#[path = "edge.rs"]
+mod edge;
 pub use devices::*;
 const WAKE: u32 = WM_APP + 1;
 const TRAY: u32 = WM_APP + 2;
@@ -48,6 +50,14 @@ pub fn activate() -> Result<()> {
 }
 unsafe extern "system" fn proc(w: HWND, m: u32, p: WPARAM, l: LPARAM) -> LRESULT {
     let kind = KINDS.with(|v| v.borrow().get(&(w as usize)).copied());
+    if let Some(k) = kind {
+        if let Some(ret) = edge::route(w, k, m, p, l) {
+            return ret;
+        }
+        if m == WM_KILLFOCUS {
+            return DefWindowProcW(w, m, p, l);
+        }
+    }
     match m {
         WAKE => {}
         SHOW => send(Input::Action("settings".into())),
@@ -368,181 +378,10 @@ pub fn icon(path: &str, size: u32) -> Option<Vec<u8>> {
         Some(std::slice::from_raw_parts(b.data, (size * size * 4) as usize).to_vec())
     }
 }
-use windows::Win32::Graphics::{
-    Direct2D::{Common::*, *},
-    DirectWrite::*,
-    Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM,
-};
-struct Painter {
-    target: ID2D1DCRenderTarget,
-    text: IDWriteFactory,
-    icons: Icons,
-    formats: HashMap<u32, IDWriteTextFormat>,
-}
-impl Painter {
-    unsafe fn new() -> Result<Self> {
-        let factory: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
-        let props = D2D1_RENDER_TARGET_PROPERTIES {
-            pixelFormat: D2D1_PIXEL_FORMAT {
-                format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
-            },
-            ..Default::default()
-        };
-        let target = factory.CreateDCRenderTarget(&props)?;
-        let text = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
-        Ok(Self {
-            target,
-            text,
-            icons: Icons::default(),
-            formats: HashMap::new(),
-        })
-    }
-    unsafe fn draw(&mut self, w: HWND, s: &Scene) -> Result<()> {
-        use windows::core::w;
-        let r = s.area;
-        let width = r.w.round() as i32;
-        let height = r.h.round() as i32;
-        let b = Bitmap::new(width, height);
-        let t = &self.target;
-        t.BindDC(
-            windows::Win32::Graphics::Gdi::HDC(b.dc),
-            &windows::Win32::Foundation::RECT {
-                left: 0,
-                top: 0,
-                right: width,
-                bottom: height,
-            },
-        )?;
-        let color = |c: u32| D2D1_COLOR_F {
-            r: ((c >> 16) & 255) as f32 / 255.,
-            g: ((c >> 8) & 255) as f32 / 255.,
-            b: (c & 255) as f32 / 255.,
-            a: (c >> 24) as f32 / 255.,
-        };
-        let boxf = |r: &Rect| D2D_RECT_F {
-            left: r.x,
-            top: r.y,
-            right: r.x + r.w,
-            bottom: r.y + r.h,
-        };
-        let brush = t.CreateSolidColorBrush(&color(0xffffffff), None)?;
-        t.BeginDraw();
-        t.Clear(Some(&color(0)));
-        t.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
-        for op in &s.ops {
-            match op {
-                Op::Box(r, rad, c) => {
-                    brush.SetColor(&color(*c));
-                    t.FillRoundedRectangle(
-                        &D2D1_ROUNDED_RECT {
-                            rect: boxf(r),
-                            radiusX: *rad,
-                            radiusY: *rad,
-                        },
-                        &brush,
-                    )
-                }
-                Op::Text(r, str, size, c) => {
-                    let id = size.to_bits();
-                    if let std::collections::hash_map::Entry::Vacant(v) = self.formats.entry(id) {
-                        if let Ok(f) = self.text.CreateTextFormat(
-                            w!("Microsoft YaHei UI"),
-                            None,
-                            DWRITE_FONT_WEIGHT_NORMAL,
-                            DWRITE_FONT_STYLE_NORMAL,
-                            DWRITE_FONT_STRETCH_NORMAL,
-                            *size,
-                            w!("zh-CN"),
-                        ) {
-                            let _ = f.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-                            let _ = f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-                            let _ = f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
-                            v.insert(f);
-                        }
-                    }
-                    if let Some(f) = self.formats.get(&id) {
-                        brush.SetColor(&color(*c));
-                        t.DrawText(
-                            &str.encode_utf16().collect::<Vec<_>>(),
-                            f,
-                            &boxf(r),
-                            &brush,
-                            D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                            DWRITE_MEASURING_MODE_NATURAL,
-                        )
-                    }
-                }
-                Op::Image(r, k, c) => {
-                    let size = Icons::size(k, r.w);
-                    let image = if k == "cover" {
-                        s.artwork.as_deref().map(Vec::as_slice)
-                    } else {
-                        self.icons.pixels(k, size, *c)
-                    };
-                    if let Some(data) = image {
-                        let props = D2D1_BITMAP_PROPERTIES {
-                            pixelFormat: t.GetPixelFormat(),
-                            dpiX: 96.,
-                            dpiY: 96.,
-                        };
-                        if let Ok(bitmap) = t.CreateBitmap(
-                            D2D_SIZE_U {
-                                width: size,
-                                height: size,
-                            },
-                            Some(data.as_ptr().cast()),
-                            size * 4,
-                            &props,
-                        ) {
-                            t.DrawBitmap(
-                                &bitmap,
-                                Some(&boxf(r)),
-                                1.,
-                                D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
-                                None,
-                            )
-                        }
-                    }
-                }
-            }
-        }
-        t.EndDraw(None, None)?;
-        let dst = POINT {
-            x: r.x.round() as i32,
-            y: r.y.round() as i32,
-        };
-        let size = SIZE {
-            cx: width,
-            cy: height,
-        };
-        let blend = BLENDFUNCTION {
-            BlendOp: AC_SRC_OVER as u8,
-            BlendFlags: 0,
-            SourceConstantAlpha: 255,
-            AlphaFormat: AC_SRC_ALPHA as u8,
-        };
-        if UpdateLayeredWindow(
-            w,
-            null_mut(),
-            &dst,
-            &size,
-            b.dc,
-            &POINT::default(),
-            0,
-            &blend,
-            ULW_ALPHA,
-        ) == 0
-        {
-            return Err(std::io::Error::last_os_error().into());
-        }
-        Ok(())
-    }
-}
-
 pub struct Host {
     main: HWND,
-    painter: Painter,
+    engine: edge::Engine,
+    views: HashMap<Kind, std::rc::Rc<edge::View>>,
     windows: HashMap<Kind, HWND>,
     hooks: Vec<HWINEVENTHOOK>,
     clients: Option<Vec<Window>>,
@@ -572,6 +411,7 @@ impl Host {
             windows::Win32::System::WinRT::RoInitialize(
                 windows::Win32::System::WinRT::RO_INIT_SINGLETHREADED,
             )?;
+            windows::Win32::System::Ole::OleInitialize(None)?;
             let name = class();
             let wc = WNDCLASSW {
                 lpfnWndProc: Some(proc),
@@ -624,7 +464,8 @@ impl Host {
             }
             Ok(Self {
                 main,
-                painter: Painter::new()?,
+                engine: edge::Engine::new()?,
+                views: HashMap::new(),
                 windows: HashMap::new(),
                 hooks,
                 clients: None,
@@ -741,97 +582,218 @@ impl Host {
             } else {
                 self.appbar(None)
             }
-            if !frames.iter().any(|s| s.thumb.is_some()) {
-                if let Some(t) = self.thumb.take() {
-                    DwmUnregisterThumbnail(t);
-                }
-            }
-            self.windows.retain(|kind, w| {
-                if frames.iter().any(|s| s.kind == *kind) {
-                    true
-                } else {
-                    KINDS.with(|map| map.borrow_mut().remove(&(*w as usize)));
-                    DestroyWindow(*w);
+            self.windows.retain(|kind, hwnd| {
+                let retain = frames.iter().any(|s| s.kind == *kind)
+                    && (*kind != Kind::Panel
+                        || self
+                            .views
+                            .get(kind)
+                            .is_some_and(|v| (v.name == "settings") == (app.panel == "settings")));
+                if !retain {
+                    KINDS.with(|m| m.borrow_mut().remove(&(*hwnd as usize)));
+                    self.views.remove(kind);
+                    DestroyWindow(*hwnd);
                     saved.remove(kind);
-                    false
                 }
+                retain
             });
-            for s in frames {
-                if saved.get(&s.kind) == Some(s) {
+            for frame in frames {
+                if saved.get(&frame.kind) == Some(frame) {
                     continue;
                 }
-                let fresh = !self.windows.contains_key(&s.kind);
-                let w = *self.windows.entry(s.kind).or_insert_with(|| {
-                    let ex = WS_EX_LAYERED
-                        | WS_EX_TOPMOST
-                        | WS_EX_TOOLWINDOW
-                        | if s.kind == Kind::Panel {
-                            0
+                let r = frame.area;
+                let name = match frame.kind {
+                    Kind::Dock => "dock",
+                    Kind::Bar => "finder",
+                    Kind::Panel if app.panel == "settings" => "settings",
+                    Kind::Panel => "quick",
+                    Kind::Preview => continue,
+                };
+                let settings = name == "settings";
+                let popup = frame.kind == Kind::Panel;
+                let fresh = !self.windows.contains_key(&frame.kind);
+                let hwnd = if fresh {
+                    let ex = WS_EX_NOREDIRECTIONBITMAP
+                        | if settings {
+                            WS_EX_APPWINDOW
                         } else {
-                            WS_EX_NOACTIVATE
+                            WS_EX_TOOLWINDOW
+                                | WS_EX_TOPMOST
+                                | if popup { 0 } else { WS_EX_NOACTIVATE }
                         };
-                    let w = CreateWindowExW(
+                    let style = if settings {
+                        WS_OVERLAPPEDWINDOW
+                    } else {
+                        WS_POPUP
+                    };
+                    let mut bounds = RECT {
+                        left: r.x.round() as i32,
+                        top: r.y.round() as i32,
+                        right: (r.x + r.w).round() as i32,
+                        bottom: (r.y + r.h).round() as i32,
+                    };
+                    if settings {
+                        AdjustWindowRectExForDpi(
+                            &mut bounds,
+                            style,
+                            0,
+                            ex,
+                            (frame.scale * 96.).round() as u32,
+                        );
+                    }
+                    let title = if settings {
+                        "Luma Dock · 设置"
+                    } else {
+                        "Luma Dock"
+                    };
+                    let hwnd = CreateWindowExW(
                         ex,
                         class().as_ptr(),
-                        wide("Luma Dock").as_ptr(),
-                        WS_POPUP,
-                        0,
-                        0,
-                        1,
-                        1,
+                        wide(title).as_ptr(),
+                        style,
+                        bounds.left,
+                        bounds.top,
+                        bounds.right - bounds.left,
+                        bounds.bottom - bounds.top,
                         null_mut(),
                         null_mut(),
                         GetModuleHandleW(null()),
                         null(),
                     );
-                    KINDS.with(|m| m.borrow_mut().insert(w as usize, s.kind));
-                    if s.kind == Kind::Dock {
-                        DragAcceptFiles(w, 1)
+                    if hwnd.is_null() {
+                        return Err(std::io::Error::last_os_error().into());
                     }
-                    w
-                });
-                self.painter.draw(w, s)?;
+                    KINDS.with(|m| m.borrow_mut().insert(hwnd as usize, frame.kind));
+                    self.windows.insert(frame.kind, hwnd);
+                    self.views
+                        .insert(frame.kind, self.engine.create(hwnd, name)?);
+                    hwnd
+                } else {
+                    self.windows[&frame.kind]
+                };
+                if !settings {
+                    SetWindowPos(
+                        hwnd,
+                        HWND_TOPMOST,
+                        r.x.round() as i32,
+                        r.y.round() as i32,
+                        r.w.round() as i32,
+                        r.h.round() as i32,
+                        SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+                    );
+                    if matches!(frame.kind, Kind::Dock | Kind::Bar) {
+                        let hit = frame.hits[0].0;
+                        // Clip the unused preview area so underlying desktop windows receive input.
+                        let grow =
+                            if frame.kind == Kind::Dock && hit.h.min(hit.w) > 3. * frame.scale {
+                                (8. * frame.scale) as i32
+                            } else {
+                                0
+                            };
+                        let region = CreateRectRgn(
+                            hit.x.floor() as i32 - grow,
+                            hit.y.floor() as i32 - grow,
+                            (hit.x + hit.w).ceil() as i32 + grow,
+                            (hit.y + hit.h).ceil() as i32 + grow,
+                        );
+                        if SetWindowRgn(hwnd, region, 1) == 0 {
+                            DeleteObject(region);
+                        }
+                    }
+                }
                 if fresh {
-                    if s.kind == Kind::Panel {
-                        ShowWindow(w, SW_SHOW);
-                        SetForegroundWindow(w);
-                    } else {
-                        ShowWindow(w, SW_SHOWNOACTIVATE);
+                    ShowWindow(hwnd, if popup { SW_SHOW } else { SW_SHOWNOACTIVATE });
+                    if popup {
+                        SetForegroundWindow(hwnd);
                     }
                 }
-                if let Some(src) = s.thumb {
-                    if let Some(t) = self.thumb.take() {
-                        DwmUnregisterThumbnail(t);
-                    }
-                    let mut thumb = 0;
-                    if DwmRegisterThumbnail(w, src as usize as HWND, &mut thumb) >= 0 {
-                        let mut size = SIZE::default();
-                        DwmQueryThumbnailSourceSize(thumb, &mut size);
-                        let k = (228. * s.scale / size.cx.max(1) as f32)
-                            .min(134. * s.scale / size.cy.max(1) as f32);
-                        let width = (size.cx as f32 * k) as i32;
-                        let height = (size.cy as f32 * k) as i32;
-                        let left = (s.area.w as i32 - width) / 2;
-                        let top = (s.area.h as i32 + (32. * s.scale) as i32 - height) / 2;
-                        let props = DWM_THUMBNAIL_PROPERTIES {
-                            dwFlags: DWM_TNP_RECTDESTINATION | DWM_TNP_VISIBLE | DWM_TNP_OPACITY,
-                            rcDestination: RECT {
-                                left,
-                                top,
-                                right: left + width,
-                                bottom: top + height,
-                            },
-                            opacity: 255,
-                            fVisible: 1,
-                            ..Default::default()
-                        };
-                        DwmUpdateThumbnailProperties(thumb, &props);
-                        self.thumb = Some(thumb);
-                    }
-                }
-                saved.insert(s.kind, s.clone());
+                saved.insert(frame.kind, frame.clone());
             }
             Ok(())
+        }
+    }
+    pub fn web_send(&self, view: &str, json: &str) {
+        if let Some(edge) = self.views.values().find(|v| v.name == view) {
+            edge.deliver(json)
+        }
+    }
+    pub fn web_menu(&mut self, items: &[(String, String)]) -> Result<()> {
+        unsafe {
+            let h = CreatePopupMenu();
+            if h.is_null() {
+                return Err(std::io::Error::last_os_error().into());
+            }
+            for (i, (label, _)) in items.iter().enumerate() {
+                AppendMenuW(
+                    h,
+                    MF_STRING,
+                    i + 1,
+                    wide(&label.replace('&', "&&")).as_ptr(),
+                );
+            }
+            let mut pt = POINT::default();
+            GetCursorPos(&mut pt);
+            SetForegroundWindow(self.main);
+            let index = TrackPopupMenu(
+                h,
+                TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON,
+                pt.x,
+                pt.y,
+                0,
+                self.main,
+                null(),
+            );
+            DestroyMenu(h);
+            PostMessageW(self.main, WM_NULL, 0, 0);
+            if index > 0 {
+                if let Some((_, cmd)) = items.get(index as usize - 1) {
+                    send(Input::Action(cmd.clone()))
+                }
+            }
+        }
+        Ok(())
+    }
+    pub fn web_preview(&mut self, source: Option<u64>, rect: Rect) -> bool {
+        unsafe {
+            if let Some(t) = self.thumb.take() {
+                DwmUnregisterThumbnail(t);
+            }
+            let Some(src) = source else { return true };
+            let Some(&w) = self.windows.get(&Kind::Dock) else {
+                return false;
+            };
+            let mut t = 0;
+            if DwmRegisterThumbnail(w, src as usize as HWND, &mut t) < 0 {
+                return false;
+            }
+            let mut sz = SIZE::default();
+            if DwmQueryThumbnailSourceSize(t, &mut sz) < 0 || sz.cx <= 0 || sz.cy <= 0 {
+                DwmUnregisterThumbnail(t);
+                return false;
+            }
+            let k = (rect.w / sz.cx as f32).min(rect.h / sz.cy as f32);
+            let width = (sz.cx as f32 * k).round() as i32;
+            let height = (sz.cy as f32 * k).round() as i32;
+            let left = (rect.x + (rect.w - width as f32) * 0.5).round() as i32;
+            let top = (rect.y + (rect.h - height as f32) * 0.5).round() as i32;
+            let props = DWM_THUMBNAIL_PROPERTIES {
+                dwFlags: DWM_TNP_RECTDESTINATION | DWM_TNP_VISIBLE | DWM_TNP_OPACITY,
+                rcDestination: RECT {
+                    left,
+                    top,
+                    right: left + width,
+                    bottom: top + height,
+                },
+                opacity: 255,
+                fVisible: 1,
+                ..Default::default()
+            };
+            if DwmUpdateThumbnailProperties(t, &props) < 0 {
+                DwmUnregisterThumbnail(t);
+                return false;
+            }
+            self.thumb = Some(t);
+            true
         }
     }
     pub fn wait(&mut self, delay: Duration) -> Result<Input> {
@@ -875,6 +837,7 @@ impl Host {
     pub fn close(&mut self) {
         unsafe {
             self.appbar(None);
+            self.views.clear();
             if let Some(t) = self.thumb.take() {
                 DwmUnregisterThumbnail(t);
             }

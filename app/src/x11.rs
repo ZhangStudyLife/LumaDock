@@ -14,6 +14,8 @@ use x11rb::{
 };
 #[path = "linux_devices.rs"]
 mod devices;
+#[path = "webkit.rs"]
+mod webkit;
 pub use devices::*;
 type X = RustConnection;
 x11rb::atom_manager! {
@@ -123,6 +125,9 @@ pub struct Host {
     colormap: u32,
     depth: u8,
     windows: HashMap<Kind, u32>,
+    views: HashMap<Kind, webkit::View>,
+    pump: Option<webkit::Pump>,
+    preview: Option<(u32, u16, u16)>,
     gc: u32,
     icons: Icons,
     reader: UnixStream,
@@ -141,6 +146,7 @@ pub struct Host {
 }
 impl Host {
     pub fn new() -> Result<Self> {
+        webkit::init()?;
         let (c, screen) = x11rb::connect(None)?;
         let a = Atoms::new(&c)?.reply()?;
         let uri_list = c.intern_atom(false, b"text/uri-list")?.reply()?.atom;
@@ -218,6 +224,9 @@ impl Host {
             colormap,
             depth: 32,
             windows: HashMap::new(),
+            views: HashMap::new(),
+            pump: None,
+            preview: None,
             gc: 0,
             icons: Icons::default(),
             reader,
@@ -242,6 +251,7 @@ impl Host {
         })
     }
     pub fn monitors(&self) -> Vec<Monitor> {
+        let scale = webkit::scale();
         let sc = &self.c.setup().roots[self.screen];
         let mut out = vec![];
         if let Some(reply) = randr::get_monitors(&self.c, self.root, true)
@@ -252,7 +262,7 @@ impl Host {
                 let mon = Monitor {
                     id: m.name.to_string(),
                     rect: rect(m.x as f32, m.y as f32, m.width as f32, m.height as f32),
-                    scale: 1.,
+                    scale,
                 };
                 if m.primary {
                     out.insert(0, mon)
@@ -270,7 +280,7 @@ impl Host {
                     sc.width_in_pixels as f32,
                     sc.height_in_pixels as f32,
                 ),
-                scale: 1.,
+                scale,
             })
         }
         out
@@ -342,7 +352,7 @@ impl Host {
                 .reply()
                 .ok()?
                 .dst_y
-                < 39;
+                < (39. * webkit::scale()) as i16;
         let _ = c.change_window_attributes(
             w,
             &ChangeWindowAttributesAux::new()
@@ -531,6 +541,127 @@ impl Host {
         }
         Ok(())
     }
+    fn page(scene: &Scene, app: &App) -> Option<&'static str> {
+        if !scene.ops.is_empty() {
+            return None;
+        }
+        match scene.kind {
+            Kind::Dock => Some("dock"),
+            Kind::Bar => Some("finder"),
+            Kind::Panel => Some(if app.panel == "settings" {
+                "settings"
+            } else {
+                "quick"
+            }),
+            Kind::Preview => None,
+        }
+    }
+
+    fn create_view(&mut self, scene: &Scene, name: &'static str) -> Result<u32> {
+        if self.pump.is_none() {
+            self.pump = Some(webkit::Pump::new(
+                self.c.stream().as_raw_fd(),
+                self.reader.as_raw_fd(),
+            )?);
+        }
+        let view = webkit::View::new(name, scene.area)?;
+        let w = view.xid();
+        // GTK keeps mouse, keyboard, IME and drag events. The shell only needs
+        // pointer boundary crossings for auto-hide and focus changes for popups.
+        self.c
+            .change_window_attributes(
+                w,
+                &ChangeWindowAttributesAux::new().event_mask(
+                    EventMask::ENTER_WINDOW | EventMask::LEAVE_WINDOW | EventMask::FOCUS_CHANGE,
+                ),
+            )?
+            .check()?;
+        self.views.insert(scene.kind, view);
+        self.windows.insert(scene.kind, w);
+        Ok(w)
+    }
+
+    pub fn web_send(&self, view: &str, json: &str) {
+        if let Some(page) = self.views.values().find(|v| v.name == view) {
+            page.send(json);
+        }
+    }
+
+    pub fn web_menu(&mut self, items: &[(String, String)]) -> Result<()> {
+        if let Some(view) = self.views.get(&Kind::Dock) {
+            view.menu(items)?;
+        }
+        Ok(())
+    }
+
+    fn remove_preview(&mut self) {
+        if let Some((_, _, damage)) = self.thumb.take() {
+            let _ = damage::destroy(&self.c, damage);
+        }
+        if let Some((window, _, _)) = self.preview.take() {
+            let _ = self.c.destroy_window(window);
+        }
+        let _ = self.c.flush();
+    }
+
+    pub fn web_preview(&mut self, hwnd: Option<u64>, r: Rect) -> bool {
+        self.remove_preview();
+        let Some(src) = hwnd else { return true };
+        let Some(&dock) = self.windows.get(&Kind::Dock) else {
+            return false;
+        };
+        if !self.clients.contains_key(&(src as u32)) || r.w < 1. || r.h < 1. {
+            return false;
+        }
+        if self.map_preview(dock, src as u32, r).is_err() {
+            self.remove_preview();
+            return false;
+        }
+        true
+    }
+
+    fn map_preview(&mut self, dock: u32, src: u32, r: Rect) -> Result<()> {
+        let w = self.c.generate_id()?;
+        let width = r.w.round() as u16;
+        let height = r.h.round() as u16;
+        self.c
+            .create_window(
+                self.depth,
+                w,
+                dock,
+                r.x.round() as i16,
+                r.y.round() as i16,
+                width,
+                height,
+                0,
+                WindowClass::INPUT_OUTPUT,
+                self.visual,
+                &CreateWindowAux::new()
+                    .background_pixel(0)
+                    .border_pixel(0)
+                    .colormap(self.colormap)
+                    .event_mask(EventMask::EXPOSURE),
+            )?
+            .check()?;
+        self.preview = Some((w, width, height));
+        // An input-transparent child keeps the live image above the WebKit surface
+        // while clicks still reach the React preview button.
+        shape::rectangles(
+            &self.c,
+            shape::SO::SET,
+            shape::SK::INPUT,
+            ClipOrdering::UNSORTED,
+            w,
+            0,
+            0,
+            &[],
+        )?;
+        self.c.map_window(w)?;
+        self.thumbnail(src, w)?;
+        self.c.flush()?;
+        Ok(())
+    }
+
     fn thumbnail(&mut self, src: u32, dst: u32) -> Result<()> {
         let c = &self.c;
         let geom = c.get_geometry(src)?.reply()?;
@@ -550,7 +681,11 @@ impl Host {
         let to = c.generate_id()?;
         render::create_picture(c, from, pix, pict(geom.depth)?, &Default::default())?;
         render::create_picture(c, to, dst, pict(32)?, &Default::default())?;
-        let ratio = (geom.width as f32 / 228.).max(geom.height as f32 / 134.);
+        let (width, height, top) = match self.preview {
+            Some((_, w, h)) => (w, h, 0),
+            None => (228, 134, 32),
+        };
+        let ratio = (geom.width as f32 / width as f32).max(geom.height as f32 / height as f32);
         let (w, h) = (
             (geom.width as f32 / ratio) as u16,
             (geom.height as f32 / ratio) as u16,
@@ -577,8 +712,8 @@ impl Host {
             0,
             0,
             0,
-            (244 - w as i16) / 2,
-            32 + (134 - h as i16) / 2,
+            (width.saturating_sub(w) / 2) as i16 + if self.preview.is_some() { 0 } else { 8 },
+            top + (height.saturating_sub(h) / 2) as i16,
             w,
             h,
         )?;
@@ -639,42 +774,61 @@ impl Host {
                 }
             }
         }
-        if let Some((src, _, id)) = self.thumb {
-            if !frames.iter().any(|s| s.thumb == Some(src as u64)) {
-                damage::destroy(&self.c, id)?;
-                self.thumb = None
+        let obsolete: Vec<_> = self
+            .windows
+            .keys()
+            .copied()
+            .filter(|kind| {
+                frames
+                    .iter()
+                    .find(|s| s.kind == *kind)
+                    .is_none_or(|s| Self::page(s, app) != self.views.get(kind).map(|v| v.name))
+            })
+            .collect();
+        if obsolete.contains(&Kind::Dock) && self.preview.is_some() {
+            self.remove_preview()
+        }
+        if let Some((src, _, _)) = self.thumb {
+            if self.preview.is_none() && !frames.iter().any(|s| s.thumb == Some(src as u64)) {
+                self.remove_preview()
             }
         }
-        self.windows.retain(|k, w| {
-            if frames.iter().any(|s| s.kind == *k) {
-                true
-            } else {
-                let _ = self.c.destroy_window(*w);
-                saved.remove(k);
-                false
+        for kind in obsolete {
+            let id = self.windows.remove(&kind).unwrap();
+            if self.views.remove(&kind).is_none() {
+                self.c.destroy_window(id)?;
             }
-        });
+            saved.remove(&kind);
+        }
         for s in frames {
             let fresh = !self.windows.contains_key(&s.kind);
-            let w = if fresh {
-                self.create(s)?
-            } else {
+            let w = if !fresh {
                 self.windows[&s.kind]
+            } else if let Some(name) = Self::page(s, app) {
+                self.create_view(s, name)?
+            } else {
+                self.create(s)?
             };
             if saved.get(&s.kind) == Some(s) && !self.expose {
                 continue;
             }
             let r = s.area;
             if saved.get(&s.kind).is_none_or(|last| last.area != r) {
-                self.c.configure_window(
-                    w,
-                    &ConfigureWindowAux::new()
-                        .x(r.x as i32)
-                        .y(r.y as i32)
-                        .width(r.w as u32)
-                        .height(r.h as u32)
-                        .stack_mode(StackMode::ABOVE),
-                )?;
+                if let Some(view) = self.views.get(&s.kind) {
+                    if !fresh {
+                        view.position(r);
+                    }
+                } else {
+                    self.c.configure_window(
+                        w,
+                        &ConfigureWindowAux::new()
+                            .x(r.x as i32)
+                            .y(r.y as i32)
+                            .width(r.w as u32)
+                            .height(r.h as u32)
+                            .stack_mode(StackMode::ABOVE),
+                    )?;
+                }
                 if s.kind == Kind::Bar {
                     self.c.change_property32(
                         PropMode::REPLACE,
@@ -684,7 +838,7 @@ impl Host {
                         &[
                             0,
                             0,
-                            (r.y + 39.) as u32,
+                            (app.monitor().rect.y + 39. * s.scale) as u32,
                             0,
                             0,
                             0,
@@ -698,7 +852,8 @@ impl Host {
                     )?;
                 }
             }
-            if s.kind == Kind::Dock {
+            if s.kind == Kind::Dock || (s.kind == Kind::Bar && self.views.contains_key(&Kind::Bar))
+            {
                 let rects: Vec<_> = s
                     .hits
                     .iter()
@@ -720,15 +875,25 @@ impl Host {
                     &rects,
                 )?;
             }
-            if fresh {
-                self.c.map_window(w)?;
-                if s.kind == Kind::Panel {
-                    self.c.set_input_focus(InputFocus::PARENT, w, 0u32)?;
+            if let Some(view) = self.views.get(&s.kind) {
+                if fresh {
+                    self.c.flush()?;
+                    view.show();
+                    if view.name == "quick" {
+                        self.c.set_input_focus(InputFocus::PARENT, w, 0u32)?;
+                    }
                 }
-            }
-            self.render(w, s)?;
-            if let Some(src) = s.thumb {
-                let _ = self.thumbnail(src as u32, w);
+            } else {
+                if fresh {
+                    self.c.map_window(w)?;
+                    if s.kind == Kind::Panel {
+                        self.c.set_input_focus(InputFocus::PARENT, w, 0u32)?;
+                    }
+                }
+                self.render(w, s)?;
+                if let Some(src) = s.thumb {
+                    let _ = self.thumbnail(src as u32, w);
+                }
             }
             saved.insert(s.kind, s.clone());
         }
@@ -740,14 +905,21 @@ impl Host {
         let _ = devices::spawn("notify-send", &["Luma Dock", msg]);
     }
     pub fn close(&mut self) {
-        for w in self.windows.values() {
-            let _ = self.c.destroy_window(*w);
+        self.remove_preview();
+        for (kind, w) in self.windows.drain() {
+            if self.views.remove(&kind).is_none() {
+                let _ = self.c.destroy_window(w);
+            }
         }
+        self.pump = None;
         let _ = self.c.flush();
     }
     pub fn wait(&mut self, delay: Duration) -> Result<Input> {
         let end = Instant::now() + delay;
         loop {
+            if let Some(input) = webkit::next_event() {
+                return Ok(input);
+            }
             if let Some(e) = self.c.poll_for_event()? {
                 let kind = |w| {
                     self.windows
@@ -756,6 +928,12 @@ impl Host {
                         .unwrap_or(Kind::Panel)
                 };
                 match e {
+                    XEvent::Expose(e) if self.preview.is_some_and(|(w, _, _)| w == e.window) => {
+                        if let Some((src, dst, _)) = self.thumb {
+                            let _ = self.thumbnail(src, dst);
+                            self.c.flush()?;
+                        }
+                    }
                     XEvent::Expose(e) if e.count == 0 && e.window != self.trays => {
                         self.expose = true;
                         return Ok(Input::Windows);
@@ -788,6 +966,16 @@ impl Host {
                             e.event_y as f32,
                             0,
                         ))
+                    }
+                    XEvent::EnterNotify(e) if self.views.contains_key(&kind(e.event)) => {
+                        if e.detail != NotifyDetail::INFERIOR {
+                            return Ok(Input::Enter(kind(e.event), true));
+                        }
+                    }
+                    XEvent::LeaveNotify(e) if self.views.contains_key(&kind(e.event)) => {
+                        if e.detail != NotifyDetail::INFERIOR {
+                            return Ok(Input::Enter(kind(e.event), false));
+                        }
                     }
                     XEvent::LeaveNotify(e) => return Ok(Input::Point(kind(e.event), -1., -1., -2)),
                     XEvent::KeyPress(e) if e.detail == self.key && e.event == self.root => {
@@ -935,7 +1123,15 @@ impl Host {
                     {
                         return Ok(Input::Stop)
                     }
-                    XEvent::FocusOut(e) if self.windows.get(&Kind::Panel) == Some(&e.event) => {
+                    XEvent::FocusOut(e)
+                        if self.windows.get(&Kind::Panel) == Some(&e.event)
+                            && self
+                                .views
+                                .get(&Kind::Panel)
+                                .is_none_or(|v| v.name == "quick")
+                            && e.detail != NotifyDetail::INFERIOR
+                            && e.mode == NotifyMode::NORMAL =>
+                    {
                         return Ok(Input::Blur)
                     }
                     XEvent::PropertyNotify(e)
@@ -961,7 +1157,9 @@ impl Host {
                         return Ok(Input::Windows);
                     }
                     XEvent::RandrScreenChangeNotify(_) => return Ok(Input::Displays),
-                    XEvent::DamageNotify(e) => {
+                    XEvent::DamageNotify(e)
+                        if self.thumb.is_some_and(|(_, _, id)| id == e.damage) =>
+                    {
                         damage::subtract(&self.c, e.damage, 0u32, 0u32)?;
                         if let Some((src, dst, _)) = self.thumb {
                             let _ = self.thumbnail(src, dst);
@@ -969,6 +1167,13 @@ impl Host {
                         self.c.flush()?;
                     }
                     _ => {}
+                }
+                continue;
+            }
+            if let Some(pump) = &self.pump {
+                pump.wait(end.saturating_duration_since(Instant::now()));
+                if self.reader.read(&mut [0u8; 256]).is_ok() || Instant::now() >= end {
+                    return Ok(Input::Wake);
                 }
                 continue;
             }

@@ -1,3 +1,5 @@
+mod desktop;
+mod web;
 use crate::*;
 use paint::{rect, BLUE, INK, WHITE};
 pub struct App {
@@ -25,6 +27,10 @@ pub struct App {
     leave: Option<Instant>,
     page: usize,
     pub panel: String,
+    pub from_center: bool,
+    pub calendar_from_dock: bool,
+    pub web_hover: bool,
+    pub web_picker: bool,
     network: String,
     status: String,
     drag: Option<(String, f32, f32)>,
@@ -90,6 +96,10 @@ impl App {
             leave: None,
             page: 0,
             panel: String::new(),
+            from_center: false,
+            calendar_from_dock: false,
+            web_hover: false,
+            web_picker: false,
             network: String::new(),
             status: String::new(),
             drag: None,
@@ -178,10 +188,10 @@ impl App {
             let data = platform::device(&key).unwrap_or_else(|e| json!({"error":e.to_string()}));
             let feedback =
                 tone && data["muted"] == false && data["volume"].as_i64().is_some_and(|v| v > 0);
-            sender.send(Event::Devices(data));
             if feedback {
-                platform::feedback()
+                sender.send(Event::Tone(data["volume"].clone()));
             }
+            sender.send(Event::Devices(data));
         });
     }
     fn fetch(&self) {
@@ -233,6 +243,9 @@ impl App {
     pub fn accept(&mut self, event: Event) {
         self.dirty = true;
         match event {
+            Event::Tone(_) | Event::WebReply(..) | Event::Picked(_) => {
+                unreachable!("routed by desktop host")
+            }
             Event::Activity => self.refresh(),
             #[cfg(windows)]
             Event::Sound(volume, muted) => {
@@ -318,7 +331,7 @@ impl App {
                         .then(|| Instant::now() + ms(1800000));
                 }
                 self.cancel = None;
-                if self.panel == "updates" {
+                if matches!(self.panel.as_str(), "settings" | "updates") {
                     self.status = s
                 }
             }
@@ -430,6 +443,8 @@ impl App {
     }
     pub fn dismiss(&mut self) {
         self.panel.clear();
+        self.from_center = false;
+        self.calendar_from_dock = false;
         self.status.clear();
         self.input.clear();
         self.scroll = 0;

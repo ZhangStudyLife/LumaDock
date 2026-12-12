@@ -1,0 +1,62 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { installBridge } from './bridge.mjs'
+
+function host(hash, webgl = true) {
+  const messages = []
+  const events = {}
+  const send = json => messages.push(JSON.parse(json))
+  const page = { location: { hash }, addEventListener: (key, fn) => { events[key] = fn } }
+  if (hash === '#dock') {
+    page.chrome = { webview: {
+      postMessage: send,
+      postMessageWithAdditionalObjects(json, files) { send(json); this.files = files },
+    }}
+  } else {
+    page.webkit = { messageHandlers: { luma: { postMessage: send } } }
+  }
+  installBridge(page, () => webgl ? {} : null)
+  return { page, messages, events }
+}
+
+test('WebView2 keeps replies correlated and transfers dropped files out of band', async () => {
+  const { page, messages } = host('#dock')
+  const ready = page.dock.call('ready')
+  const files = [{ name: 'app.lnk' }]
+  const drop = page.dock.drop(files)
+  assert.deepEqual(messages, [
+    {seq: 1, cmd: 'ready', arg: null}, {seq: 2, cmd: 'drop', arg: null},
+  ])
+  assert.equal(page.chrome.webview.files, files)
+  page.lumaReceive({type: 'reply', seq: 2, data: false})
+  page.lumaReceive({type: 'reply', seq: 1, data: 'ok'})
+  assert.deepEqual(await Promise.all([ready, drop]), ['ok', false])
+})
+
+test('Finder keeps both state subscribers and audio feedback; renderer failure is reported once', () => {
+  const { page, messages } = host('#finder', false)
+  const log = []
+  page.dock.listen(state => log.push(state.devices.volume))
+  page.dock.listen(state => log.push(state.active))
+  page.dock.onVolumeFeedback(value => log.push(value))
+  const data = {devices: {volume: 35}, active: '桌面'}
+  page.lumaReceive({type: 'state', data})
+  page.lumaReceive({type: 'volume-feedback', data: 40})
+  page.lumaReceive({type: 'state', data})
+  assert.deepEqual(log, [35, '桌面', 40, 35, '桌面'])
+  assert.deepEqual(messages, [{seq: 1, cmd: 'graphics', arg: {webgl2: false}}])
+})
+
+test('Escape in a child view returns to the control center before dismissing', () => {
+  const { page, messages, events } = host('#quick')
+  page.lumaReceive({type: 'state', data: {quickOpen: true, fromCenter: true}})
+  page.lumaReceive({type: 'escape'})
+  page.lumaReceive({type: 'state', data: {quickOpen: true, fromCenter: false}})
+  events.keydown({key: 'Escape', repeat: true})
+  events.keydown({key: 'Escape', repeat: false})
+  page.lumaReceive({type: 'state', data: {quickOpen: false}})
+  page.lumaReceive({type: 'escape'})
+  assert.deepEqual(messages, [
+    {seq: 1, cmd: 'center-page', arg: 'controls'}, {seq: 2, cmd: 'dismiss', arg: null},
+  ])
+})

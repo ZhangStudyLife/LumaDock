@@ -1,0 +1,59 @@
+.bar-editor .bar-heading,.bar-editor h3,.bar-heading button,.bar-entry,.bar-grip,.bar-arrows {
+  display:flex;align-items:center;
+}
+.bar-editor .bar-heading,.bar-editor h3{justify-content:space-between;padding:0 5px}
+.bar-editor h2{font-size:15px;font-weight:650}
+.bar-heading button{font-size:12px;color:#1766d3;gap:5px;padding:5px 7px;border-radius:8px}
+.bar-heading button:hover,.bar-arrows button:enabled:hover{background:#e2efff;color:#135cc3}
+.settings .bar-editor .bar-demo{height:54px;border-radius:17px;margin-top:9px}
+.bar-editor .bar-demo .sample-bar{inset:10px 10px auto;height:33px}
+.bar-editor p{color:#556984;font-size:12px;margin:10px 5px 16px}
+.bar-columns{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+.bar-editor h3{font-size:14px;font-weight:600;margin-bottom:7px}
+.bar-editor h3 span{font-size:12px;color:#65758d;font-weight:400}
+.bar-side ol{background:white;border:1px solid #dce5f0;border-radius:18px;padding:5px 7px;min-height:62px}
+.bar-entry{position:relative;min-height:44px;padding:0 5px 0 2px;gap:6px;font-size:13px}
+.bar-entry+.bar-entry{border-top:1px solid #edf0f6}
+.bar-grip{flex:auto;gap:7px;white-space:nowrap;cursor:grab;align-self:stretch}
+.bar-grip:active{cursor:grabbing}
+.bar-grip svg:first-child{color:#94a5bb;margin-right:-3px}
+.bar-grip svg:nth-child(2){color:#315b8a}
+.bar-arrows button{display:grid;place-items:center;width:24px;height:28px;border-radius:7px;color:#516984}
+.bar-arrows button:disabled{cursor:default;color:#cbd5e2}
+.bar-entry[data-visible=false] .bar-grip{opacity:.55}
+.bar-entry[data-dragging=true]{opacity:.4}
+.bar-entry[data-before=true]::before,.bar-side ol[data-end=true] li:last-child::after{
+  content:"";position:absolute;inset:-2px 3px auto;height:3px;background:#2676ed;border-radius:2px;z-index:2;
+}
+.bar-side ol[data-end=true] li:last-child::after{inset:auto 3px -2px}
+.bar-empty{position:relative;padding:16px;text-align:center;color:#61748c;font-size:13px}
+.bar-entry label{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+.bar-editor button:focus-visible{outline:2px solid #2676ed;outline-offset:1px}
+@media(max-width:610px){
+  .bar-columns{gap:8px}
+  .bar-side ol{padding-inline:4px}
+  .bar-entry{gap:3px;padding-inline:0 3px}
+  .bar-grip{gap:5px}
+  .bar-arrows button{width:21px}
+}
+@media(max-width:540px){.bar-columns{grid-template-columns:1fr}}
+
+.bar-example{display:inline-flex;align-items:center;gap:2px;font-size:11px;white-space:nowrap;font-variant-numeric:tabular-nums}
+.settings .sample-bar>.sample-group{position:absolute;width:max-content;left:11px;transform-origin:left center}
+.settings .sample-bar>.sample-group[data-side=right]{left:auto;right:11px;transform-origin:right center}
+.bar-style{background:white;border:1px solid #dce5f0;border-radius:17px;margin-top:10px;padding:0 14px}
+.bar-ranges{display:grid;grid-template-columns:1fr 1fr;gap:26px}
+.bar-percent{border-top:1px solid #edf0f6;display:flex;align-items:center;justify-content:space-between;min-height:44px;font-size:13px}
+.bar-percent b{font-weight:500}
+.bar-percent>div{display:flex}
+.bar-editor .bar-style+p{margin:10px 5px}
+@media(max-width:590px){.bar-example{font-size:10px}}
+
+.bar-clock,.bar-clock>label,.clock-options,.clock-options>[data-clock]{display:flex;align-items:center}
+.settings .sample-bar>.sample-clock{position:absolute;left:50%;transform:translateX(-50%);white-space:nowrap}
+.bar-clock{display:grid;grid-template-columns:1fr 1fr;column-gap:26px;row-gap:10px;padding:10px 0;border-top:1px solid #edf0f6;font-size:13px}
+.clock-options{grid-column:1/-1;justify-content:space-between}
+.bar-clock>label{justify-content:space-between;gap:7px;white-space:nowrap;min-width:0}
+.bar-clock select{width:73%;font:inherit;background:#eef4fc;color:#224c7b;padding:5px 6px;border-radius:8px;cursor:pointer;max-width:100%}
+.bar-clock select:focus-visible{outline:2px solid #2676ed;outline-offset:1px}
+@media(max-width:600px){.bar-clock{gap:6px}.bar-clock>label{gap:4px}.bar-clock select{font-size:12px;padding-inline:3px}}

@@ -23,8 +23,48 @@ fn id(g: &GUID) -> String {
     )
 }
 
+fn overlay() -> Option<&'static str> {
+    use windows_sys::Win32::System::LibraryLoader::*;
+    unsafe {
+        let lib = LoadLibraryExW(
+            wide("powrprof.dll").as_ptr(),
+            null_mut(),
+            LOAD_LIBRARY_SEARCH_SYSTEM32,
+        );
+        if lib.is_null() {
+            return None;
+        }
+        let mut mode = GUID::from_u128(0);
+        let code =
+            GetProcAddress(lib, c"PowerGetActualOverlayScheme".as_ptr().cast()).map(|entry| {
+                let read: unsafe extern "system" fn(*mut GUID) -> u32 = std::mem::transmute(entry);
+                read(&mut mode)
+            });
+        FreeLibrary(lib);
+        if code != Some(0) {
+            return None;
+        }
+        if equal(
+            &mode,
+            &GUID::from_u128(0x961cc777_2547_4f9d_8174_7d86181b8a7a),
+        ) {
+            Some("efficiency")
+        } else if equal(
+            &mode,
+            &GUID::from_u128(0xded574b5_45a0_4f42_8737_46345c09c238),
+        ) {
+            Some("performance")
+        } else if equal(&mode, &GUID::from_u128(0)) {
+            Some("balanced")
+        } else {
+            None
+        }
+    }
+}
+
 pub fn plans(key: &str, arg: &str, out: &mut Value) -> Result<()> {
     unsafe {
+        out["profile"] = json!(overlay());
         let mut ptr = null_mut();
         check(PowerGetActiveScheme(null_mut(), &mut ptr))?;
         let mut active = *ptr;

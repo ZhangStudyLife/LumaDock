@@ -1,0 +1,13 @@
+{
+  "barIconSize": 16,
+  "barDragSnap": true,
+  "barGap": 17,
+  "brightnessPercent": true,
+  "volumePercent": true,
+  "batteryPercent": true,
+  "dateFormat": "short",
+  "timeFormat": "24",
+  "showWeekday": true,
+  "showSeconds": false,
+  "centerClock": false
+}

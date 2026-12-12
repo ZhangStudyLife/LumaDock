@@ -16,7 +16,7 @@ ROOT = Path("performance")
 
 def source_id():
     files = subprocess.check_output(["git", "ls-tree", "-r", "HEAD", "--",
-        "app", "Cargo.toml", "Cargo.lock", "bar-layout.json", "bar-style.json",
+        "app", "frontend", "Cargo.toml", "Cargo.lock", "bar-layout.json", "bar-style.json",
         "folder-shortcuts.json", "settings-links.json", "luma.png", "tools",
         ".github/workflows/ci.yml", ".github/workflows/release.yml"])
     return hashlib.sha256(files).hexdigest()

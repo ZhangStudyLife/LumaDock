@@ -1,0 +1,119 @@
+.connections {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  height: 100%;
+  padding: 16px 16px 12px;
+  gap: 12px;
+  color: #20334e;
+  font: 500 13px/1.4 "Segoe UI Variable", "Microsoft YaHei UI", sans-serif;
+  color-scheme: light;
+}
+.connections .conn-head, .connections .conn-refresh, .connections .conn-toggle,
+.connections .conn-toggle > div, .connections .conn-row, .connections .conn-text small,
+.connections .conn-key > div:last-child {
+  display: flex;
+  align-items: center;
+}
+.connections .conn-head { gap: 10px; padding-inline: 2px; }
+.connections h1 { margin-right: auto; font-size: 18px; font-weight: 650; }
+.connections .conn-close, .connections .conn-icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  border-radius: 50%;
+}
+.connections .conn-close { width: 28px; height: 28px; background: #1c466611; }
+.connections .conn-close:hover { background: #1c466624; }
+.connections button:disabled { cursor: default; }
+.connections button:focus-visible { outline: 2px solid #3a86ef; outline-offset: -2px; }
+.connections .conn-refresh {
+  border-radius: 9px;
+  padding: 5px 8px;
+  gap: 5px;
+  color: #1762c7;
+}
+.connections .conn-refresh:enabled:hover { background: #2879d815; }
+.connections .conn-refresh:disabled { color: #697e96; }
+.connections .conn-toggle, .connections .conn-rows {
+  border: 1px solid #ffffffdb;
+  border-radius: 17px;
+  background: #ffffffc9;
+}
+.connections .conn-toggle { gap: 10px; padding: 10px 13px; }
+.connections .conn-toggle > div { flex: 1; justify-content: space-between; }
+.connections .conn-toggle label { flex: 1; }
+.connections .conn-toggle label span { color: #20334e; }
+.connections .conn-icon {
+  width: 32px;
+  height: 32px;
+  background: #eaf0f8;
+  color: #486887;
+}
+.connections .conn-icon[data-on=true],
+.connections .conn-row[data-connected=true] .conn-icon { background: #2476ea; color: white; }
+.connections .conn-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: #b8c9dc transparent;
+  padding-bottom: 4px;
+}
+.connections .conn-group + .conn-group { margin-top: 14px; }
+.connections h2 { margin: 0 0 6px 8px; font-size: 12px; color: #536985; font-weight: 600; }
+.connections .conn-entry + .conn-entry { border-top: 1px solid #e6edf5; }
+.connections .conn-row {
+  width: 100%;
+  min-height: 55px;
+  gap: 9px;
+  padding: 9px 12px;
+  text-align: left;
+  border-radius: 15px;
+}
+.connections .conn-row:enabled:hover { background: #2676ed0e; }
+.connections .conn-row:enabled:active { background: #2676ed20; }
+.connections .conn-row > svg { flex: none; color: #607995; }
+.connections .conn-text { flex: 1; min-width: 0; }
+.connections .conn-text bdi { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.connections .conn-text small { margin-top: 2px; color: #647990; font-size: 11px; gap: 3px; }
+.connections .conn-row[data-connected=true] small { color: #1362c2; }
+.connections .conn-action {
+  padding: 4px 10px;
+  border-radius: 14px;
+  background: #e8f1ff;
+  color: #155fbc;
+  font-weight: 600;
+  font-size: 12px;
+}
+.connections .conn-row[data-connected=true] .conn-action { color: #445f7f; background: #edf2f8; }
+.connections .conn-key { padding: 0 12px 12px; }
+.connections .conn-key > div:last-child { margin-top: 9px; gap: 14px; justify-content: flex-end; }
+.connections .conn-key input { user-select: text; }
+.connections .conn-error {
+  color: #9f342a;
+  background: #fff1ec;
+  padding: 8px 12px;
+  border-radius: 12px;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+  max-height: 80px;
+  overflow-y: auto;
+}
+.connections .conn-empty {
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 12px;
+  color: #5c7491;
+  height: 100%;
+  text-align: center;
+}
+.connections .conn-spin { animation: conn-scan 1s linear infinite; }
+@keyframes conn-scan { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+  .connections .conn-spin { animation: none; }
+}

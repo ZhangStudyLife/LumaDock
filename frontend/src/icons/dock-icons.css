@@ -1,0 +1,21 @@
+.tile{width:94%;height:94%;aspect-ratio:1;display:grid;place-items:center;position:relative;overflow:hidden;border-radius:24%;color:white;box-shadow:inset 0 1px 1px #ffffff7d,inset 0 -1px 1px #10173130,0 1px 3px #0c1c3530}
+.tile>svg{width:65%;height:65%;position:relative;display:block}
+.tile.tile-aurora{background:radial-gradient(ellipse at 25% 0,#ffffff50,transparent 61%),linear-gradient(145deg,var(--start),var(--end) 90%)}
+.tile-aurora>svg{filter:drop-shadow(0 1px 1px #0e183c29)}
+.tile.tile-porcelain{color:var(--ink);background:linear-gradient(145deg,white 28%,#edf1f7);box-shadow:inset 0 -2px 2px #8a9bb139,inset 0 0 1px 1px #fffffff0,0 1px 3px #15244042}
+.tile.tile-night{background:linear-gradient(145deg,#303844 0,#0b111d 83%);color:var(--neon);box-shadow:inset 0 1px 1px #ffffff52,0 1px 2px #060a1452}
+.tile-night>svg{filter:drop-shadow(0 0 3px color-mix(in srgb,var(--neon) 36%,transparent))}
+.tile.tile-mono{border-radius:50%;background:linear-gradient(135deg,#f6f9fe,#dae3ee);color:#212d40;box-shadow:inset 0 1px 2px white,0 1px 2px #15244040}
+.tile-mono>svg{width:59%;height:59%}
+.art .tile img,.sample-icon .tile img,.pack-demo .tile img{width:72%;height:72%;object-fit:contain}
+.tile-mono img{filter:grayscale(1)}
+.tile .day{width:100%;height:100%;box-shadow:none;border-radius:0;background:transparent;color:inherit;justify-content:center}
+.tile .day b{color:inherit;background:transparent}
+.tile .day span{flex:0}
+.tile-mono .day b{display:none}
+.tile-mono .day span{font-size:calc(var(--size)*.48)}
+.tile-date.tile-night,.tile-date.tile-porcelain{font-weight:650}
+
+
+.tile>svg[data-brand="dingtalk"]{width:72%;height:72%}
+.tile>svg[data-brand="qq"]{width:68%;height:68%}

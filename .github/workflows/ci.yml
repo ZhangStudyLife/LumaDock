@@ -28,9 +28,20 @@ jobs:
       - if: runner.os == 'Linux'
         run: |
           sudo apt-get -o Dir::Etc::sourceparts=- -o Dir::Etc::sourcelist=/etc/apt/sources.list update
-          sudo apt-get install -y libpango1.0-dev libcairo2-dev libdbus-1-dev libpulse-dev libgdk-pixbuf-2.0-dev
+          sudo apt-get install -y libpango1.0-dev libcairo2-dev libdbus-1-dev libpulse-dev libgdk-pixbuf-2.0-dev libwebkit2gtk-4.1-dev
       - if: matrix.arch == 'win-x86'
         run: choco install nasm -y --no-progress; "C:\Program Files\NASM" >> $env:GITHUB_PATH
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Build original Liquid Glass renderer
+        working-directory: frontend
+        run: |
+          npm ci --ignore-scripts
+          npm test
+          npm run build
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: 1.93.0

@@ -13,6 +13,8 @@ use std::{
     time::{Duration, Instant},
 };
 mod config;
+#[cfg(windows)]
+mod motion;
 mod paint;
 #[cfg(windows)]
 #[path = "win.rs"]
@@ -23,6 +25,7 @@ mod platform;
 mod service;
 mod ui;
 mod update;
+mod webview;
 use config::{Config, Pin};
 use paint::{Rect, Scene};
 use ui::App;
@@ -47,6 +50,9 @@ struct Monitor {
     scale: f32,
 }
 enum Event {
+    Tone(Value),
+    Picked(Vec<String>),
+    WebReply(u64, Value),
     Devices(Value),
     #[cfg(windows)]
     Sound(i32, bool),
@@ -117,6 +123,8 @@ fn run() -> Result<()> {
     }
     let mut cfg = Config::load(&dir)?;
     cfg.prefs["autoStart"] = json!(platform::startup_enabled()?);
+    let _assets = webview::mount()?;
+    let mut bridge = webview::Bridge::default();
     let mut host = platform::Host::new()?;
     let (tx, rx) = mpsc::channel();
     let sender = Sender {
@@ -132,10 +140,22 @@ fn run() -> Result<()> {
     if args.get(1).is_some_and(|v| v == "--rollback") {
         app.notification = Some("更新未完成，已恢复到上一版".into());
     }
-    let mut startup = true;
+
     loop {
         while let Ok(e) = rx.try_recv() {
-            app.accept(e);
+            match e {
+                Event::Tone(volume) => host.web_send(
+                    "finder",
+                    &json!({"type":"volume-feedback","data":volume}).to_string(),
+                ),
+                Event::WebReply(seq, value) => bridge.respond(&host, seq, value),
+                Event::Picked(paths) => app.add_paths(paths),
+                Event::Folders(_) | Event::Notice(_) => {
+                    app.web_picker = false;
+                    app.accept(e);
+                }
+                _ => app.accept(e),
+            }
         }
         let now = Instant::now();
         app.tick(now);
@@ -144,16 +164,9 @@ fn run() -> Result<()> {
         }
         if app.dirty {
             app.dirty = false;
-            let frames = app.frames();
+            let frames = app.web_frames();
             host.present(&frames, &mut surfaces, &app)?;
-            if startup {
-                startup = false;
-                if args.get(1).is_some_and(|v| v == "--updated") {
-                    if let Some(flag) = args.get(2) {
-                        update::confirm(Path::new(flag))?
-                    }
-                }
-            }
+            bridge.publish(&app, &host, &frames);
         }
         if let Some(msg) = app.notification.take() {
             host.notify(&msg);
@@ -173,9 +186,24 @@ fn run() -> Result<()> {
             #[cfg(windows)]
             Input::Devices => app.refresh(),
 
-            Input::Action(key) => app.command(&key),
-            Input::Blur => app.dismiss(),
+            Input::Action(key) => app.web_command(&mut host, &key)?,
+            Input::Web(view, data) => match bridge.dispatch(&mut app, &mut host, view, &data) {
+                Ok(true) if args.get(1).is_some_and(|v| v == "--updated") => {
+                    if let Some(flag) = args.get(2) {
+                        update::confirm(Path::new(flag))?;
+                    }
+                }
+                Err(e) => app.notification = Some(e.to_string()),
+                _ => {}
+            },
+            Input::Enter(kind, inside) => app.web_enter(kind, inside),
+            Input::Blur => {
+                if !app.web_picker {
+                    app.dismiss()
+                }
+            }
             Input::Drop(paths) => app.add_paths(paths),
+            Input::Key(key) if key == "Escape" => host.web_send("quick", r#"{"type":"escape"}"#),
             Input::Key(key) => app.key(&key),
             Input::Paste(value) => app.paste(value),
             Input::Point(kind, x, y, button) => {
@@ -200,6 +228,8 @@ enum Kind {
     Preview,
 }
 enum Input {
+    Web(String, String),
+    Enter(Kind, bool),
     Wake,
     Stop,
     #[cfg(windows)]

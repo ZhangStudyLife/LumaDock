@@ -1,0 +1,38 @@
+.quick.cc{color:#162c48}
+.cc .cc-content{padding:16px;gap:12px;overflow-x:hidden}
+.cc-content>*{flex:none}
+.cc-heading,.cc-heading button,.cc-toggle,.cc-symbol,.cc-detail,.cc-action{display:flex;align-items:center;justify-content:center}
+.cc-heading{padding-inline:3px;gap:7px}
+.cc-heading h1{font-size:19px;margin-right:auto}
+.cc-heading button{height:29px;min-width:29px;border-radius:20px;background:#ffffffa6;color:#304865}
+.cc-heading .cc-battery{gap:5px;padding:0 10px;font-size:12px;font-weight:650;font-variant-numeric:tabular-nums}
+.cc-battery svg{color:#13836c}
+.cc-heading button:hover,.cc-detail:hover{background:#fff;color:#1262d6}
+.cc-grid,.cc-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}
+.cc-tile{display:flex;align-items:center;min-height:68px;background:#ffffffd6;border:1px solid #ffffffea;border-radius:19px;transition:background .2s}
+.cc-tile[data-on=true]{background:#deedff;border-color:#f6fbff}
+.cc-toggle{flex:1;min-width:0;justify-content:flex-start;text-align:left;gap:9px;padding:10px 0 10px 10px;align-self:stretch;border-radius:18px}
+.cc-symbol{width:37px;height:37px;border-radius:50%;background:#e7edf5;color:#48627e;flex:none;transition:background .18s,transform .18s}
+.cc-tile[data-on=true] .cc-symbol{background:#2071e9;color:white;box-shadow:0 2px 5px #1765df32}
+.cc-toggle:enabled:hover .cc-symbol{transform:scale(1.07)}
+.cc-toggle:enabled:active .cc-symbol{transform:scale(.93)}
+.cc-toggle:disabled{cursor:default;opacity:.74}
+.cc-info{display:grid;gap:3px;white-space:nowrap}
+.cc-info b{font-size:14px;font-weight:600}
+.cc-info small{font-size:12px;color:#5e7086}
+.cc-tile[data-on=true] small{color:#185ebd}
+.cc-detail{width:29px;height:40px;margin-right:4px;border-radius:14px;color:#617996}
+.cc-levels{padding:0 14px;background:#ffffffdf;border:1px solid white;border-radius:20px}
+.cc-levels .hw-meter{padding:11px 0}
+.cc-levels .hw-meter+.hw-meter{border-top:1px solid #dfe8f4}
+.cc-levels .hw-title button:after{content:"";width:6px;height:6px;border-top:1.5px solid #69819b;border-right:1.5px solid #69819b;transform:rotate(45deg);margin-left:-2px}
+.cc-levels .hw-title button:hover{color:#146ad9}
+.cc-levels .hw-title button svg{color:#246bd3}
+.cc-actions{overflow:clip;overflow-clip-margin:14px;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
+.cc-actions button{height:64px;padding:0;min-width:0}
+.cc-action{flex-direction:column;gap:6px;font:550 12px/1.2 "Microsoft YaHei UI",sans-serif}
+.cc-action svg{width:20px;height:20px}
+.cc-note{font-size:12px;line-height:17px;color:#805326;padding:0 4px}
+.cc button:focus-visible,.quick .center-back:focus-visible{outline:2px solid #287bff;outline-offset:-2px}
+.quick .quick-heading .center-back{margin:0}
+@media(max-width:365px){.cc .cc-content{padding-inline:10px}.cc-toggle{gap:5px;padding-left:7px}.cc-detail{width:23px;margin-right:1px}.cc-info b{font-size:13px}.cc-symbol{width:32px;height:32px}}

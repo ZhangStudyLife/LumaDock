@@ -105,12 +105,23 @@ pub fn catalog() -> Result<Vec<Pin>> {
     Ok(paths)
 }
 pub fn folders() -> Result<Vec<String>> {
+    pick(true)
+}
+pub fn pick_apps() -> Result<Vec<String>> {
+    pick(false)
+}
+fn pick(dirs_only: bool) -> Result<Vec<String>> {
     use windows::Win32::UI::Shell::*;
     unsafe {
         CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
         let picker: IFileOpenDialog =
             CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
-        picker.SetOptions(FOS_PICKFOLDERS | FOS_ALLOWMULTISELECT | FOS_FORCEFILESYSTEM)?;
+        let flags = FOS_ALLOWMULTISELECT | FOS_FORCEFILESYSTEM;
+        picker.SetOptions(if dirs_only {
+            flags | FOS_PICKFOLDERS
+        } else {
+            flags | FOS_FILEMUSTEXIST
+        })?;
         if picker.Show(None).is_err() {
             return Ok(vec![]);
         }
@@ -235,7 +246,13 @@ fn audio(cmd: &str, out: &mut Value) -> Result<()> {
         }
         out["volume"] = json!((vol.GetMasterVolumeLevelScalar()? * 100.).round() as i32);
         out["muted"] = json!(vol.GetMute()?.as_bool());
+        if cmd == "volume" || cmd == "status" {
+            let raw = dev.GetId()?;
+            out["activeOutput"] = json!(raw.to_string()?);
+            CoTaskMemFree(Some(raw.as_ptr().cast()));
+        }
         if cmd == "volume" {
+            let mut playing = Vec::new();
             let list = enumerator.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)?;
             let mut entries = vec![];
             for i in 0..list.GetCount()? {
@@ -252,49 +269,90 @@ fn audio(cmd: &str, out: &mut Value) -> Result<()> {
                     windows::Win32::System::Com::StructuredStorage::PropVariantToStringAlloc(
                         &name,
                     )?;
+                if let Ok(meter) = device
+                    .Activate::<windows::Win32::Media::Audio::Endpoints::IAudioMeterInformation>(
+                    CLSCTX_ALL, None,
+                ) {
+                    if meter.GetPeakValue().unwrap_or(0.) > 0.0001 {
+                        playing.push(id_s.clone());
+                    }
+                }
                 entries.push(json!([label.to_string()?, format!("device:output:{id_s}")]));
                 CoTaskMemFree(Some(label.as_ptr().cast()));
             }
+            out["playingOutputs"] = json!(playing);
             out["volumeList"] = json!(entries)
         }
     }
     Ok(())
 }
 fn media(cmd: &str) -> Result<Value> {
+    use windows::Media::Control::GlobalSystemMediaTransportControlsSessionPlaybackStatus as Status;
     let manager = Sessions::RequestAsync()?.join()?;
     let session = manager.GetCurrentSession()?;
-    let times = session.GetTimelineProperties()?;
-    let dur = times.EndTime()?.Duration;
-    let pos = times.Position()?.Duration;
+    let info = session.GetPlaybackInfo()?;
+    let controls = info.Controls()?;
+    let playing = info.PlaybackStatus()? == Status::Playing;
+    let source = session.SourceAppUserModelId()?.to_string();
+    let mut data = json!({"source":source,"playing":playing,"play":controls.IsPlayEnabled()?||controls.IsPlayPauseToggleEnabled()?,
+ "pause":controls.IsPauseEnabled()?||controls.IsPlayPauseToggleEnabled()?,"previous":controls.IsPreviousEnabled()?,
+ "next":controls.IsNextEnabled()?,"seek":false,
+ "status":match info.PlaybackStatus()?{Status::Playing=>"Playing",Status::Paused=>"Paused",Status::Stopped=>"Stopped",Status::Changing=>"Changing",_=>"Opened"}});
+    if let Ok(props) = session
+        .TryGetMediaPropertiesAsync()
+        .and_then(|op| op.join())
+    {
+        data["title"] = json!(props.Title()?.to_string());
+        data["artist"] = json!(props.Artist()?.to_string());
+        data["album"] = json!(props.AlbumTitle()?.to_string());
+    }
     let action = match cmd {
         "play" => Some(session.TryTogglePlayPauseAsync()?),
-        "previous" => Some(session.TrySkipPreviousAsync()?),
-        "next" => Some(session.TrySkipNextAsync()?),
-        "forward" | "rewind" => Some(
-            session.TryChangePlaybackPositionAsync(
-                (pos + if cmd == "forward" {
-                    50000000
-                } else {
-                    -50000000
-                })
-                .clamp(0, dur.max(0)),
-            )?,
-        ),
-        _ if cmd.starts_with("set:media:") => Some(session.TryChangePlaybackPositionAsync(
-            (dur as f64 * cmd[10..].parse::<f64>()? / 100.) as i64,
-        )?),
+        "previous" if data["previous"] == true => Some(session.TrySkipPreviousAsync()?),
+        "next" if data["next"] == true => Some(session.TrySkipNextAsync()?),
+        "previous" | "next" => return Err("当前播放源不支持该操作".into()),
         _ => None,
     };
-    if let Some(call) = action {
-        if !call.join()? {
+    if let Some(action) = action {
+        if !action.join()? {
             return Err("当前播放源不支持该操作".into());
         }
+        return media("media");
     }
-    let props = session.TryGetMediaPropertiesAsync()?.join()?;
-    let playing=session.GetPlaybackInfo()?.PlaybackStatus()?==windows::Media::Control::GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing;
-    Ok(
-        json!({"playing":playing,"album":props.AlbumTitle()?.to_string(),"title":props.Title()?.to_string(),"artist":props.Artist()?.to_string(),"position":pos as f64/1e7,"duration":dur as f64/1e7}),
-    )
+    if let Ok(times) = session.GetTimelineProperties() {
+        let start = times.StartTime()?.Duration;
+        let dur = (times.EndTime()?.Duration - start).max(0);
+        let pos = (times.Position()?.Duration - start).clamp(0, dur);
+        let min = (times.MinSeekTime()?.Duration - start).max(0);
+        let max = (times.MaxSeekTime()?.Duration - start).min(dur);
+        let seek = controls.IsPlaybackPositionEnabled()? && max > min;
+        let target = match cmd {
+            "forward" => Some(pos + 50000000),
+            "rewind" => Some(pos - 50000000),
+            _ if cmd.starts_with("set:media:") => {
+                Some((dur as f64 * cmd[10..].parse::<f64>()? / 100.) as i64)
+            }
+            _ => None,
+        };
+        if let Some(target) = target {
+            if !seek
+                || !session
+                    .TryChangePlaybackPositionAsync(start + target.clamp(min, max))?
+                    .join()?
+            {
+                return Err("当前媒体不支持跳转".into());
+            }
+            return media("media");
+        }
+        data["seek"] = json!(seek);
+        data["position"] = json!(pos as f64 / 1e7);
+        data["duration"] = json!(dur as f64 / 1e7);
+        data["seekMin"] = json!(min as f64 / 1e7);
+        data["seekMax"] = json!(max as f64 / 1e7);
+        data["updatedAt"] =
+            json!((times.LastUpdatedTime()?.UniversalTime - 116444736000000000i64) / 10000);
+    }
+    Ok(data)
 }
 use windows::core::PCWSTR;
 use windows::Win32::Media::Audio::Endpoints::{
@@ -482,7 +540,10 @@ pub fn device(cmd: &str) -> Result<Value> {
             switch_output(arg)?;
             audio("volume", &mut v)?;
         }
-        "power" => mode(arg)?,
+        "power" => {
+            mode(arg)?;
+            power::plans("battery", "", &mut v)?;
+        }
         "mute" | "volume" => audio(cmd, &mut v)?,
         "set" if arg.starts_with("volume:") => audio(cmd, &mut v)?,
         "brightness" | "display" => brightness(cmd, &mut v)?,
@@ -536,8 +597,17 @@ pub fn device(cmd: &str) -> Result<Value> {
     }
     let mut power = SYSTEM_POWER_STATUS::default();
     unsafe {
-        if GetSystemPowerStatus(&mut power) != 0 && power.BatteryLifePercent <= 100 {
-            v["battery"] = json!(power.BatteryLifePercent)
+        if GetSystemPowerStatus(&mut power) != 0 {
+            if power.BatteryLifePercent <= 100 {
+                v["battery"] = json!(power.BatteryLifePercent)
+            }
+            if power.ACLineStatus <= 1 {
+                v["ac"] = json!(power.ACLineStatus == 1)
+            }
+            v["saver"] = json!(power.SystemStatusFlag != 0);
+            if power.BatteryLifeTime != u32::MAX {
+                v["minutes"] = json!(power.BatteryLifeTime / 60)
+            }
         }
     }
     Ok(v)
