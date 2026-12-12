@@ -26,6 +26,7 @@ impl Surface {
             0x19324c => include_bytes!("../glass/19324c.png"),
             0xf4f8ff => include_bytes!("../glass/f4f8ff.png"),
             0x10121b => include_bytes!("../glass/10121b.png"),
+            0xfbfcff => include_bytes!("../glass/fbfcff.png"),
             _ => include_bytes!("../glass/edf4ff.png"),
         };
         let mut decoder = png::Decoder::new(bytes).read_info().unwrap();
@@ -41,6 +42,9 @@ impl Surface {
         }
     }
     pub fn slices(&self, r: Rect, rad: f32) -> Vec<(Rect, Rect)> {
+        if self.w == 96 {
+            return vec![(rect(0., 0., 96., 96.), r)];
+        }
         let cut = if self.h == 68 { 26. } else { 54. };
         let dx = rad.min(r.w * 0.49).min(r.h * 0.49);
         let x = [0., cut, self.w as f32 - cut, self.w as f32];
@@ -61,7 +65,7 @@ impl Surface {
 }
 // Generate the fixed optical layers together. Destroying an OpenGL context alone
 // does not release vendor driver heaps; the shader process ends after the pass.
-const CARDS: [(u32, u32, u32, u32); 7] = [
+const CARDS: [(u32, u32, u32, u32); 8] = [
     (0x243e5b, 512, 156, 52),
     (0xedf5ff, 512, 156, 52),
     (0x181921, 512, 156, 52),
@@ -69,6 +73,7 @@ const CARDS: [(u32, u32, u32, u32); 7] = [
     (0xf4f8ff, 512, 68, 24),
     (0x10121b, 512, 68, 24),
     (0xedf4ff, 320, 320, 50),
+    (0xfbfcff, 96, 96, 47),
 ];
 pub fn generate() -> Result<()> {
     use std::io::Write;
@@ -215,14 +220,24 @@ unsafe fn shade(w: u32, h: u32, r: f32, color: u32, scale: f32) -> Option<Surfac
     );
     let program = gl!("glCreateProgram", unsafe extern "system" fn() -> u32)();
     let mut status = 0;
-    for (kind,src) in [(0x8b31,"#version 330 core\nvoid main(){gl_Position=vec4(vec2((gl_VertexID<<1)&2,gl_VertexID&2)*2.-1.,0.,1.);}"),(0x8b30,include_str!("../glass/card.frag"))]{
- let shader=create(kind);
- let src=CString::new(src).ok()?;
- source(shader,1,&src.as_ptr(),null());
- compile(shader);shader_status(shader,0x8b81,&mut status);
- if status!=1{return None}
- attach(program,shader);
- }
+    let knob = color == 0xfbfcff;
+    let fragment = if knob {
+        include_str!("../glass/control.frag")
+    } else {
+        include_str!("../glass/card.frag")
+    };
+    let vertex="#version 330 core\nout vec2 vUv;void main(){vUv=vec2((gl_VertexID<<1)&2,gl_VertexID&2);gl_Position=vec4(vUv*2.-1.,0.,1.);}";
+    for (kind, src) in [(0x8b31, vertex), (0x8b30, fragment)] {
+        let shader = create(kind);
+        let src = CString::new(src).ok()?;
+        source(shader, 1, &src.as_ptr(), null());
+        compile(shader);
+        shader_status(shader, 0x8b81, &mut status);
+        if status != 1 {
+            return None;
+        }
+        attach(program, shader);
+    }
     gl!("glLinkProgram", unsafe extern "system" fn(u32))(program);
     gl!(
         "glGetProgramiv",
@@ -304,7 +319,9 @@ unsafe fn shade(w: u32, h: u32, r: f32, color: u32, scale: f32) -> Option<Surfac
         ("ShadowSoft", 20.),
         ("Fall", 1.),
     ] {
-        one(loc(name), v)
+        if !(knob && name == "FrostEdge") {
+            one(loc(name), v)
+        }
     }
     two(loc("Size"), w as f32, h as f32);
     for name in ["Center", "Half"] {
@@ -312,8 +329,40 @@ unsafe fn shade(w: u32, h: u32, r: f32, color: u32, scale: f32) -> Option<Surfac
     }
     two(loc("LightDir"), -0.7, -0.7);
     two(loc("Under"), 0., 1.);
-    for name in ["Surface", "Color"] {
-        three(loc(name), rgb(16), rgb(8), rgb(0))
+    three(loc("Surface"), 1., 1., 1.);
+    three(loc("Color"), rgb(16), rgb(8), rgb(0));
+    if knob {
+        let mut texture = 0;
+        glGenTextures(1, &mut texture);
+        glBindTexture(0x0de1, texture);
+        glTexParameteri(0x0de1, 0x2801, 0x2601);
+        let clear = 0u32;
+        glTexImage2D(
+            0x0de1,
+            0,
+            0x8058,
+            1,
+            1,
+            0,
+            0x1908,
+            0x1401,
+            (&clear as *const u32).cast(),
+        );
+        two(loc("Stretch"), 1., 1.);
+        three(loc("FrostCenter"), 0.99, 0.995, 1.);
+        three(loc("FrostEdge"), 0.69, 0.81, 0.96);
+        for (name, v) in [
+            ("LensOn", 1.),
+            ("Frost", 1.),
+            ("Rim", 0.55),
+            ("Inner", 0.1),
+            ("TopRefl", 0.3),
+            ("Caustic", 0.08),
+            ("ShSoft", 10.),
+            ("FgHide", 1.),
+        ] {
+            one(loc(name), v)
+        }
     }
     for name in ["Corners", "FieldCorners"] {
         four(loc(name), radius, radius, radius, radius)

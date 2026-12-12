@@ -120,6 +120,8 @@ pub fn run() -> Result<()> {
     };
     let mut app = App::new(cfg, dir.clone(), sender.clone(), vec![screen.clone()]);
     app.rebuild();
+    platform::subscribe(sender.clone());
+    app.refresh();
     let mut targets = HashMap::new();
     let mut saved = HashMap::new();
     let mut painter = unsafe { platform::painter::Painter::new()? };
@@ -144,7 +146,11 @@ pub fn run() -> Result<()> {
         let start = Instant::now();
         fs::write(dir.join("phase"), phase)?;
         let duration = if phase == "warm" {
-            seconds.min(15)
+            if seconds >= 600 {
+                120
+            } else {
+                seconds.min(15)
+            }
         } else {
             seconds
         };
@@ -197,7 +203,9 @@ pub fn run() -> Result<()> {
             if phase != "idle" {
                 delay = delay.min(next.saturating_duration_since(Instant::now()))
             }
-            std::thread::sleep(delay);
+            if let Ok(e) = rx.recv_timeout(delay) {
+                app.accept(e)
+            }
         }
         app.dismiss();
         app.tick(Instant::now());

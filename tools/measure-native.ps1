@@ -35,7 +35,7 @@ for ($n=1; $n -le $Rounds; $n++) {
   $last=''
   $tree=@{}
   try {
-    while(!$p.HasExited -and $sw.Elapsed.TotalSeconds -lt ($Seconds*2+100)){
+    while(!$p.HasExited -and $sw.Elapsed.TotalSeconds -lt ($Seconds*2+190)){
       $sleep=$next-$sw.ElapsedMilliseconds
       if ($sleep -gt 0) {Start-Sleep -Milliseconds $sleep}
       $next+=1000
@@ -70,7 +70,7 @@ $stats=foreach ($group in ($records|Group-Object round,phase)){
   $time=$a[-1].t-$a[0].t
   $cpu=if($time -gt 0){($a[-1].cpu-$a[0].cpu)/$time}else{0}
   $mem=@($a.mem|Sort-Object)
-  [pscustomobject]@{sample=$group.Name;duration=[math]::Round($time,2);cpuMS=[math]::Round($cpu,4);cpuPC=[math]::Round($cpu/10/$logical,5);privateMean=[math]::Round(($mem|Measure-Object -Average).Average,3);P95=[math]::Round($mem[[math]::Ceiling($mem.Count*.95)-1],3);peak=[math]::Round($mem[-1],3);rssPeak=[math]::Round(($a.rss|Measure-Object -Maximum).Maximum,2);processes=($a.count|Measure-Object -Maximum).Maximum}
+  [pscustomobject]@{sample=$group.Name;duration=[math]::Round($time,2);cpuMS=[math]::Round($cpu,4);cpuPC=[math]::Round($cpu/10/$logical,5);privateMean=[math]::Round(($mem|Measure-Object -Average).Average,3);P95=[math]::Round($mem[[math]::Ceiling($mem.Count*.95)-1],3);peak=[math]::Round($mem[-1],3);rssPeak=[math]::Round(($a.rss|Measure-Object -Maximum).Maximum,2);processes=($a|Measure-Object -Property count -Maximum).Maximum}
 }
 $stats|ConvertTo-Json -Compress
 $records|ConvertTo-Json -Compress|Set-Content -LiteralPath (Join-Path $run.FullName 'samples.json')

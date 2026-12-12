@@ -15,6 +15,7 @@ pub struct App {
     items: Vec<(Pin, Vec<Window>)>,
     hover: Option<usize>,
     zoom: Vec<f32>,
+    pointer_slot: f32,
     motion_start: Instant,
     animating: bool,
     clicked: Option<(usize, Instant)>,
@@ -85,6 +86,7 @@ impl App {
             items: vec![],
             hover: None,
             zoom: vec![],
+            pointer_slot: 0.,
             motion_start: now,
             animating: false,
             clicked: None,
@@ -477,12 +479,21 @@ impl App {
             let delta = (now
                 .saturating_duration_since(self.motion_start)
                 .as_secs_f32()
-                * 18.)
+                * 32.)
                 .min(1.);
             self.motion_start = now;
             self.animating = false;
             for (i, z) in self.zoom.iter_mut().enumerate() {
-                let target = if Some(i) == self.hover { 1. } else { 0. };
+                let target = if self.hover.is_some() {
+                    let d = (i as f32 - self.pointer_slot).abs();
+                    let ease = |x: f32| {
+                        let v = x.clamp(0., 1.);
+                        v * v * (3. - 2. * v)
+                    };
+                    (1. - 0.64 * ease(d) - 0.36 * ease(d - 1.)).max(0.)
+                } else {
+                    0.
+                };
                 *z += delta * (target - *z);
                 if (target - *z).abs() < 0.015 || !self.cfg.on("motion") {
                     *z = target
@@ -644,6 +655,27 @@ impl App {
                 self.leave = Some(self.left_at + ms(110));
             }
             if kind == Kind::Dock {
+                if cmd.starts_with("item:") && b == 0 {
+                    let side = self.cfg.text("position") != "bottom";
+                    let g = self.web_geometry();
+                    let step = g["step"].as_f64().unwrap_or(1.) as f32;
+                    let coordinate = if side {
+                        y - s.area.h / 2.
+                    } else {
+                        x - s.area.w / 2.
+                    };
+                    let slot = (coordinate / (s.scale * step)
+                        + (self.items.len() as f32 - 1.) / 2.)
+                        .clamp(0., self.items.len().saturating_sub(1) as f32);
+                    if (slot - self.pointer_slot).abs() > 0.01 {
+                        self.pointer_slot = slot;
+                        if !self.animating {
+                            self.motion_start = Instant::now() - ms(9)
+                        }
+                        self.animating = true;
+                        self.dirty = true;
+                    }
+                }
                 let next = cmd.strip_prefix("item:").and_then(|n| n.parse().ok());
                 if next != self.hover
                     && (b != -2 || self.preview.is_some() || !self.cfg.on("preview"))
@@ -1082,15 +1114,39 @@ impl App {
             dock.glass(slab, 26., bg("dockOpacity"));
             dock.hit(slab, "");
             for (i, (pin, wins)) in self.items.iter().enumerate() {
-                let axis = margin + 19. + (i as f32 + 0.5) * step;
+                let anchor = margin + 19. + (i as f32 + 0.5) * step;
+                let d = i as f32 - self.pointer_slot;
+                let ease = |x: f32| {
+                    let v = x.clamp(0., 1.);
+                    v * v * (3. - 2. * v)
+                };
+                let spread = if self.hover.is_some() && p.on("motion") {
+                    d.signum()
+                        * (0.57 * ease(d.abs()) + 0.16 * ease(d.abs() - 1.))
+                        * size
+                        * (p.num("zoom") - 1.)
+                } else {
+                    0.
+                };
+                let axis = anchor + spread;
                 let z = size * (1. + self.zoom[i] * (p.num("zoom") - 1.));
                 let mut shift = (z - size) * 0.5;
                 if let Some((j, t)) = self.clicked {
                     if j == i && p.on("bounce") {
-                        shift += size
-                            * 0.3
-                            * (t.elapsed().as_secs_f32().min(0.48) / 0.48 * std::f32::consts::PI)
-                                .sin()
+                        let phase = (t.elapsed().as_secs_f32() / 0.395).min(1.);
+                        let points = [
+                            (0., 0.),
+                            (0.31, 0.32),
+                            (0.57, 0.),
+                            (0.72, 0.09),
+                            (0.87, 0.),
+                            (0.93, 0.02),
+                            (1., 0.),
+                        ];
+                        if let Some(pair) = points.windows(2).find(|v| v[1].0 >= phase) {
+                            let x = (phase - pair[0].0) / (pair[1].0 - pair[0].0);
+                            shift += size * (pair[0].1 + (pair[1].1 - pair[0].1) * x * (2. - x));
+                        }
                     }
                 }
                 let mid = edge + thick / 2. + if left { shift } else { -shift };
@@ -1141,7 +1197,7 @@ impl App {
                     )
                 }
                 dock.hit(
-                    pos(axis - step / 2., edge, step, thick),
+                    pos(anchor - step / 2., edge, step, thick),
                     format!("item:{i}"),
                 );
                 if self.hover == Some(i) && self.panel.is_empty() {
@@ -1352,6 +1408,117 @@ impl App {
             }
         }
     }
+    #[cfg(all(windows, feature = "native-gpu"))]
+    fn native_controls(&self, s: &mut Scene) {
+        let icon = |k: &str| format!("{}/{k}", self.cfg.text("devicePack"));
+        s.text(rect(17., 12., 105., 34.), "控制中心", 19., INK);
+        s.button(rect(201., 13., 94., 32.), "电池与电源", "battery", false);
+        s.button(rect(306., 13., 34., 32.), "⚙", "settings", false);
+        s.button(rect(350., 13., 34., 32.), "×", "close", false);
+        for (i, (name, id, action, detail, symbol)) in [
+            ("Wi-Fi", "wifi", "device:radio-wifi", "wifi", "Wifi"),
+            (
+                "蓝牙",
+                "bluetooth",
+                "device:radio-bt",
+                "bluetooth",
+                "Bluetooth",
+            ),
+            (
+                "移动热点",
+                "hotspot",
+                "device:hotspot",
+                "system:hotspot",
+                "Wifi",
+            ),
+            ("屏幕常亮", "awake", "device:awake", "", "Sun"),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let x = 17. + (i % 2) as f32 * 189.;
+            let y = 58. + (i / 2) as f32 * 79.;
+            let state = if *id == "hotspot" {
+                self.devices[*id]["enabled"].as_bool()
+            } else {
+                self.devices[*id].as_bool()
+            };
+            let on = state == Some(true);
+            let bg = rect(x, y, 179., 69.);
+            s.block(bg, 19., if on { 0xffdeedff } else { 0xd6ffffff });
+            s.hit(bg, *action);
+            s.block(
+                rect(x + 10., y + 16., 37., 37.),
+                18.5,
+                if on { BLUE } else { 0xffe7edf5 },
+            );
+            s.icon(
+                rect(x + 18., y + 24., 21., 21.),
+                icon(symbol),
+                if on { WHITE } else { 0xff48627e },
+            );
+            s.text(rect(x + 48., y + 12., 91., 23.), *name, 14., INK);
+            s.text(
+                rect(x + 48., y + 35., 91., 20.),
+                match state {
+                    Some(true) => "已开启",
+                    Some(false) => "已关闭",
+                    None => "查看状态",
+                },
+                12.,
+                0xff5e7086,
+            );
+            if !detail.is_empty() {
+                s.button(rect(x + 143., y + 19., 28., 31.), "›", *detail, false)
+            }
+        }
+        for (i, (name, id, symbol)) in [
+            ("显示器亮度", "brightness", "Sun"),
+            ("声音输出", "volume", "Volume2"),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let y = 219. + i as f32 * 87.;
+            s.block(rect(17., y, 368., 78.), 18., 0xcaffffff);
+            s.icon(rect(31., y + 9., 19., 19.), icon(symbol), INK);
+            s.text(rect(53., y + 6., 94., 26.), *name, 14., INK);
+            let value = self.devices[*id].as_f64().unwrap_or(0.).clamp(0., 100.) as f32;
+            s.text(
+                rect(286., y + 7., 75., 25.),
+                format!("{}%  ›", value as u32),
+                13.,
+                INK,
+            );
+            s.hit(rect(17., y, 368., 35.), *id);
+            let r = rect(39., y + 44., 320., 12.);
+            s.block(r, 6., 0xffc4d3e8);
+            let x = r.x + r.w * value / 100.;
+            s.block(rect(r.x, r.y, x - r.x, r.h), 6., BLUE);
+            let knob = rect(x - 14., y + 36., 28., 28.);
+            s.block(rect(knob.x, knob.y + 2., 28., 28.), 14., 0x27394c6a);
+            s.ops
+                .push(Op::Glass(knob.scale(s.scale), 14. * s.scale, 0xfffbfcff));
+            s.hit(rect(r.x, r.y - 10., r.w, 32.), format!("slider:{id}"))
+        }
+        for (i, (label, cmd)) in [
+            ("静音", "mute"),
+            ("截图", "screenshot"),
+            ("计算器", "calculator"),
+            ("桌面", "desktop"),
+        ]
+        .iter()
+        .enumerate()
+        {
+            s.button(
+                rect(17. + i as f32 * 94., 401., 86., 42.),
+                *label,
+                format!("device:{cmd}"),
+                false,
+            )
+        }
+        s.text(rect(10., 446., 382., 28.), &self.status, 12., INK)
+    }
     fn panel_scene(&self, a: Rect, scale: f32) -> Scene {
         let p = &self.cfg;
         let key = self.panel.as_str();
@@ -1400,6 +1567,11 @@ impl App {
             _ if settings => "Luma Dock    ·    偏好设置",
             _ => "Luma Dock",
         };
+        #[cfg(all(windows, feature = "native-gpu"))]
+        if key == "controls" {
+            self.native_controls(&mut s);
+            return s;
+        }
         s.text(rect(36., 8., width - 72., 32.), title, 16., INK);
         s.button(rect(width - 40., 10., 26., 26.), "×", "close", false);
         if !settings && key != "menu" {
