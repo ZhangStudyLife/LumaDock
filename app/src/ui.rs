@@ -662,6 +662,7 @@ impl App {
                     b != -2
                         && !key.is_empty()
                         && !key.starts_with("slider:")
+                        && !key.starts_with("display-slider:")
                         && r.h >= 24. * s.scale
                 })
                 .map(|(r, _)| (*r, (x / 3.).round() * 3., (y / 3.).round() * 3.));
@@ -707,7 +708,9 @@ impl App {
                 {
                     self.hover = next;
                     self.animating = true;
-                    self.motion_start = Instant::now();
+                    // Do not restart interpolation at zero on every crossed icon.
+                    let now = Instant::now();
+                    self.motion_start = self.motion_start.clamp(now - ms(16), now - ms(9));
                     self.page = 0;
                     self.preview = next.map(|_| Instant::now() + ms(460));
                     self.dirty = true
@@ -756,6 +759,9 @@ impl App {
             return;
         }
         if b == 1 {
+            if kind == Kind::Panel {
+                self.dirty = true;
+            }
             self.drag = Some((cmd.to_string(), x, y))
         }
         #[cfg(feature = "native-gpu")]
@@ -793,6 +799,9 @@ impl App {
         }
         if b != 2 {
             return;
+        }
+        if kind == Kind::Panel {
+            self.dirty = true;
         }
         let Some((from, start, _)) = self.drag.take() else {
             return;
@@ -1184,7 +1193,7 @@ impl App {
                 let spread = extra * (expanded + 0.5 * self.zoom[i] - total_zoom * 0.5);
                 expanded += self.zoom[i];
                 let axis = anchor + spread;
-                let z = size * (1. + self.zoom[i] * (p.num("zoom") - 1.));
+                let z = size + self.zoom[i] * extra;
                 let mut shift = (z - size) * 0.5;
                 if let Some((j, t)) = self.clicked {
                     if j == i && p.on("bounce") {
@@ -1207,9 +1216,9 @@ impl App {
                 let mid = edge + thick / 2. + if left { shift } else { -shift };
                 let r = pos(axis - z / 2., mid - z / 2., z, z);
                 #[cfg(feature = "native-gpu")]
-                if self.zoom[i] > 0.03 {
+                if self.zoom[i] > 0.14 {
                     let t = self.zoom[i];
-                    let diameter = z * (0.83 + 0.37 * t);
+                    let diameter = z * (0.97 + 0.21 * t);
                     let lens = pos(
                         axis - diameter / 2.,
                         mid - diameter / 2.,
@@ -1226,7 +1235,7 @@ impl App {
                         diameter * 0.5 * m.scale,
                         0x99fbfcff,
                     ));
-                    let gleam = diameter * 0.32;
+                    let gleam = diameter * 0.28;
                     dock.block(
                         rect(
                             lens.x + diameter * (0.20 + 0.18 * t),
@@ -1259,7 +1268,19 @@ impl App {
                 if i + 1 == self.items.len() {
                     dock.icon(r.inset(z * 0.15), "original/Settings2".into(), color)
                 } else if special {
-                    dock.text(r, Local::now().format("%d").to_string(), z * 0.47, color)
+                    if NATIVE && pack == "original" {
+                        dock.block(r.inset(0.6), z * 0.24, WHITE);
+                        dock.block(rect(r.x, r.y, r.w, z * 0.32), z * 0.14, 0xfffa5262);
+                        dock.block(rect(r.x, r.y + z * 0.16, r.w, z * 0.16), 0., 0xfffa5262);
+                        dock.text(
+                            rect(r.x, r.y + z * 0.29, z, z * 0.68),
+                            Local::now().format("%d").to_string(),
+                            z * 0.48,
+                            INK,
+                        );
+                    } else {
+                        dock.text(r, Local::now().format("%d").to_string(), z * 0.47, color)
+                    }
                 } else {
                     dock.icon(
                         r.inset(if pack == "original" { 0. } else { z * 0.12 }),
@@ -1283,8 +1304,15 @@ impl App {
                         ink,
                     )
                 }
+                let slot_width = step + z - size;
+                let reach = (shift + (z - size) * 0.5).max(0.);
                 dock.hit(
-                    pos(anchor - step / 2., edge, step, thick),
+                    pos(
+                        axis - slot_width / 2.,
+                        if left { edge } else { edge - reach },
+                        slot_width,
+                        thick + reach,
+                    ),
                     format!("item:{i}"),
                 );
                 if self.hover == Some(i) && self.panel.is_empty() {
@@ -1651,7 +1679,15 @@ impl App {
         let settings = PAGES.iter().any(|(k, _)| *k == key);
         let width = if settings { 570. } else { 402. };
         let height: f32 = if settings {
-            568.
+            if NATIVE {
+                match key {
+                    "settings" => 518.,
+                    "style" => 287.,
+                    _ => 568.,
+                }
+            } else {
+                568.
+            }
         } else {
             match key {
                 "menu" => 244.,
@@ -1702,7 +1738,13 @@ impl App {
             self.native_controls(&mut s);
             return s;
         }
-        s.text(rect(36., 8., width - 72., 32.), title, 16., INK);
+        if NATIVE && settings {
+            s.icon(rect(21., 15., 20., 20.), "original/Settings2".into(), BLUE);
+            s.text(rect(46., 9., 154., 32.), title, 15., INK);
+            s.block(rect(13., 47., width - 26., 38.), 17., 0x2491a5c6);
+        } else {
+            s.text(rect(36., 8., width - 72., 32.), title, 16., INK);
+        }
         s.button(rect(width - 40., 10., 26., 26.), "×", "close", false);
         if !settings && key != "menu" {
             s.button(
@@ -1724,6 +1766,21 @@ impl App {
             y += 44.;
         }
         let mut row = |s: &mut Scene, entries: Vec<(String, String, bool)>| {
+            #[cfg(feature = "native-gpu")]
+            if settings && entries.len() == 3 && entries[0].1.starts_with("step:") {
+                s.block(rect(16., y, 538., 33.), 12., 0x90ffffff);
+                s.text(rect(25., y, 156., 33.), &entries[1].0, 13., INK);
+                for (index, x) in [(0, 459.), (2, 505.)] {
+                    s.button(
+                        rect(x, y + 2., 40., 28.),
+                        &entries[index].0,
+                        &entries[index].1,
+                        false,
+                    );
+                }
+                y += 39.;
+                return;
+            }
             let w = (width - 26.) / entries.len() as f32;
             for (i, (label, action, selected)) in entries.into_iter().enumerate() {
                 s.button(
@@ -2316,6 +2373,43 @@ mod tests {
         a.inside = true;
         a.tick(t + ms(660));
         assert!(!a.hidden);
+    }
+    #[cfg(feature = "native-gpu")]
+    #[test]
+    fn expanded_icon_stays_clickable_above_the_slab() {
+        let mut app = state();
+        for side in ["left", "bottom", "right"] {
+            app.cfg.prefs["position"] = json!(side);
+            let base = app
+                .frames()
+                .into_iter()
+                .find(|s| s.kind == Kind::Dock)
+                .unwrap();
+            let r = base.hits.iter().find(|(_, k)| k == "item:0").unwrap().0;
+            app.pointer(Kind::Dock, &base, r.x + r.w * 0.5, r.y + r.h * 0.5, 0);
+            app.tick(Instant::now());
+            assert!(app.frames().iter().any(|s| s.kind == Kind::Dock
+                && s.ops
+                    .iter()
+                    .any(|op| matches!(op, paint::Op::Glass(_, _, 0x99fbfcff)))));
+            app.zoom[0] = 1.;
+            let dock = app
+                .frames()
+                .into_iter()
+                .find(|s| s.kind == Kind::Dock)
+                .unwrap();
+            let icon = dock
+                .ops
+                .iter()
+                .find_map(|op| match op {
+                    paint::Op::Image(r, key, _) if key.starts_with("file:") => Some(r),
+                    _ => None,
+                })
+                .unwrap();
+            let slot = dock.hits.iter().find(|(_, key)| key == "item:0").unwrap().0;
+            assert!(slot.contains(icon.x + 1., icon.y + 1.));
+            assert!(slot.contains(icon.x + icon.w - 1., icon.y + icon.h - 1.));
+        }
     }
     #[cfg(feature = "native-gpu")]
     #[test]

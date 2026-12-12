@@ -25,7 +25,11 @@ pub fn icon(path: &str, size: u32) -> Option<Vec<u8>> {
     if !(1..=512).contains(&size) {
         return None;
     }
-    let pixels = unsafe { shell_icon(path, size) };
+    let pixels = unsafe {
+        packaged_icon(path)
+            .and_then(|id| shell_icon(&format!(r"shell:AppsFolder\{id}"), size))
+            .or_else(|| shell_icon(path, size))
+    };
     let mut pixels = pixels.or_else(|| super::small_icon(path, size))?;
     // Some shell extensions return straight BGRA despite the HBITMAP contract.
     // PARGB requires transparent pixels to be black and every channel <= alpha.
@@ -43,6 +47,47 @@ pub fn icon(path: &str, size: u32) -> Option<Vec<u8>> {
         }
     }
     pixels.chunks_exact(4).any(|p| p[3] > 0).then_some(pixels)
+}
+
+// The System32 stubs still carry the classic icons on Windows 11.
+// Keep the actual launch path and use the installed package's asset if available.
+fn packaged_icon(path: &str) -> Option<String> {
+    let root = PathBuf::from(std::env::var_os("SystemRoot")?);
+    let path = Path::new(path);
+    // Multiple packaged applications may ship executables with the same name.
+    // Match the entry point in this package, including its relative directory.
+    if let Some(dir) = path.ancestors().find(|dir| {
+        dir.parent().and_then(Path::file_name).is_some_and(|n| {
+            n.to_str()
+                .is_some_and(|part| part.eq_ignore_ascii_case("WindowsApps"))
+        })
+    }) {
+        let name = dir.file_name()?.to_str()?;
+        let (package, rest) = name.split_once('_')?;
+        let publisher = rest.rsplit_once('_')?.1;
+        let relative = path.strip_prefix(dir).ok()?.to_str()?;
+        let xml = fs::read_to_string(dir.join("AppxManifest.xml")).ok()?;
+        let doc = roxmltree::Document::parse(&xml).ok()?;
+        let entry = doc.descendants().find(|n| {
+            n.has_tag_name("Application")
+                && n.attribute("Executable")
+                    .is_some_and(|value| value.replace('/', r"\").eq_ignore_ascii_case(relative))
+        })?;
+        return Some(format!("{package}_{publisher}!{}", entry.attribute("Id")?));
+    }
+    let parent = path.parent()?.to_str()?;
+    if !["System32", "SysWOW64"].iter().any(|dir| {
+        root.join(dir)
+            .to_str()
+            .is_some_and(|p| p.eq_ignore_ascii_case(parent))
+    }) {
+        return None;
+    }
+    match path.file_name()?.to_str()?.to_ascii_lowercase().as_str() {
+        "calc.exe" => Some("Microsoft.WindowsCalculator_8wekyb3d8bbwe!App".into()),
+        "notepad.exe" => Some("Microsoft.WindowsNotepad_8wekyb3d8bbwe!App".into()),
+        _ => None,
+    }
 }
 
 unsafe fn shell_icon(path: &str, size: u32) -> Option<Vec<u8>> {

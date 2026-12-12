@@ -20,6 +20,7 @@ resvg = { version = "0.45", default-features = false }
 chinese-lunisolar-calendar = "0.2"
 
 [target.'cfg(windows)'.dependencies]
+roxmltree = "0.20"
 zip = { version = "2.4", default-features = false, features = ["deflate"] }
 windows-sys = { version = "0.61", features = [
  "Win32_Foundation","Win32_Graphics_Dwm","Win32_Graphics_Gdi","Win32_Graphics_OpenGL","Win32_System_LibraryLoader",

@@ -940,6 +940,7 @@ dependencies = [
  "pangocairo",
  "png",
  "resvg",
+ "roxmltree",
  "semver",
  "serde",
  "serde_json",

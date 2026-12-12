@@ -113,17 +113,40 @@ impl Scene {
     }
     pub fn button(&mut self, r: Rect, label: impl Into<String>, key: impl Into<String>, on: bool) {
         let label = label.into();
+        let key = key.into();
         #[cfg(feature = "native-gpu")]
         {
+            if key.starts_with("flip:") && r.w >= 114. {
+                self.block(r, 12., 0x96ffffff);
+                let x = r.x + r.w - 45.;
+                let y = r.y + (r.h - 20.) / 2.;
+                self.block(
+                    rect(x, y, 36., 20.),
+                    10.,
+                    if on { BLUE } else { 0xffb5c2d3 },
+                );
+                self.glass(
+                    rect(x + if on { 17. } else { 1. }, y + 1., 18., 18.),
+                    9.,
+                    0xfffbfcff,
+                );
+                self.text(rect(r.x + 2., r.y, r.w - 50., r.h), label, 13., INK);
+                self.hit(r, key);
+                return;
+            }
             let rad = (r.h * 0.42).min(14.);
             self.block(rect(r.x, r.y + 1.5, r.w, r.h), rad, 0x19304d82);
-            self.block(r, rad, if on { 0xff145ee4 } else { 0xcfffffff });
+            self.block(r, rad, if on { 0xff2c7ce5 } else { 0xcfffffff });
             self.block(
                 r.inset(1.),
                 rad - 1.,
-                if on { 0xff3285fb } else { 0x8ceaf3ff },
+                if on { 0xff2c7ce5 } else { 0x8ceaf3ff },
             );
-            self.block(rect(r.x + rad, r.y, r.w - 2. * rad, 1.), 0., 0xecffffff);
+            self.block(
+                rect(r.x + rad, r.y, r.w - 2. * rad, 1.),
+                0.,
+                if on { 0x56ffffff } else { 0xecffffff },
+            );
             let glyph = match label.as_str() {
                 "×" => "X",
                 "‹" => "ChevronLeft",
