@@ -13,3 +13,5 @@ version.txt
 *.pem
 *.key
 *.user
+
+/target/
