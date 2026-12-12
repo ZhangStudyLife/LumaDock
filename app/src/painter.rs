@@ -2,6 +2,9 @@
 //! these are only the cached pixel transfers, glyphs and hit-feedback layers.
 use super::*;
 use crate::paint::{Icons, Op};
+use resvg::tiny_skia::{
+    FilterQuality, Paint, Pattern, PixmapMut, PixmapRef, Rect as Bounds, SpreadMode, Transform,
+};
 use std::ffi::c_void;
 type Ptr = *mut c_void;
 const PARGB: i32 = 0x000e200b;
@@ -30,7 +33,7 @@ extern "system" {
     fn GdipDeleteGraphics(g: Ptr) -> i32;
 
     fn GdipSetSmoothingMode(g: Ptr, mode: i32) -> i32;
-    fn GdipSetInterpolationMode(g: Ptr, mode: i32) -> i32;
+
     fn GdipSetTextRenderingHint(g: Ptr, mode: i32) -> i32;
     fn GdipCreateSolidFill(color: u32, brush: *mut Ptr) -> i32;
     fn GdipSetSolidFillColor(brush: Ptr, color: u32) -> i32;
@@ -61,22 +64,7 @@ extern "system" {
         format: Ptr,
         brush: Ptr,
     ) -> i32;
-    fn GdipDrawImageRectRect(
-        g: Ptr,
-        image: Ptr,
-        x: f32,
-        y: f32,
-        w: f32,
-        h: f32,
-        sx: f32,
-        sy: f32,
-        sw: f32,
-        sh: f32,
-        unit: i32,
-        attr: Ptr,
-        cb: Ptr,
-        data: Ptr,
-    ) -> i32;
+    fn GdipFlush(g: Ptr, intention: i32) -> i32;
 }
 fn check(status: i32) -> Result<()> {
     if status != 0 {
@@ -105,25 +93,47 @@ impl Image {
         ))?;
         Ok(Self(h))
     }
-    unsafe fn blit(&self, g: Ptr, d: Rect, s: Rect) {
-        GdipDrawImageRectRect(
-            g,
-            self.0,
-            d.x,
-            d.y,
-            d.w,
-            d.h,
-            s.x,
-            s.y,
-            s.w,
-            s.h,
-            PIXEL,
-            null_mut(),
-            null_mut(),
-            null_mut(),
-        );
-    }
 }
+
+// Both buffers have the same premultiplied BGRA layout. Filtering and
+// source-over blending are channel independent, so no swizzle is needed.
+fn blit(canvas: &mut PixmapMut<'_>, source: PixmapRef<'_>, src: Rect, dst: Rect) {
+    let Some(bounds) = Bounds::from_xywh(dst.x, dst.y, dst.w, dst.h) else {
+        return;
+    };
+    let sx = dst.w / src.w;
+    let sy = dst.h / src.h;
+    let transform = Transform::from_row(sx, 0., 0., sy, dst.x - src.x * sx, dst.y - src.y * sy);
+    let paint = Paint {
+        shader: Pattern::new(
+            source,
+            SpreadMode::Pad,
+            FilterQuality::Bilinear,
+            1.,
+            transform,
+        ),
+        anti_alias: false,
+        ..Default::default()
+    };
+    canvas.fill_rect(bounds, &paint, Transform::identity(), None);
+}
+
+#[test]
+fn clipped_blit_preserves_alpha_and_slice_offsets() {
+    let src = [0, 0, 255, 255, 24, 64, 128, 128];
+    let image = PixmapRef::from_bytes(&src, 2, 1).unwrap();
+    let mut buf = [0u8; 16];
+    let mut canvas = PixmapMut::from_bytes(&mut buf, 4, 1).unwrap();
+    blit(
+        &mut canvas,
+        image,
+        rect(1., 0., 1., 1.),
+        rect(2., 0., 2., 1.),
+    );
+    assert_eq!(&buf[..8], &[0; 8]);
+    assert_eq!(&buf[12..], &src[4..]);
+}
+
 struct Graphics(Ptr);
 impl Drop for Graphics {
     fn drop(&mut self) {
@@ -308,6 +318,10 @@ impl Painter {
         s: &Scene,
         ops: &[Op],
     ) -> Result<()> {
+        let canvas = || {
+            let bytes = std::slice::from_raw_parts_mut(data, width as usize * height as usize * 4);
+            PixmapMut::from_bytes(bytes, width as u32, height as u32).ok_or("无效的绘制区域")
+        };
         let dst = Image::new(width, height, data)?;
         let mut graphics = null_mut();
         check(GdipGetImageGraphicsContext(dst.0, &mut graphics))?;
@@ -315,10 +329,20 @@ impl Painter {
         let g = guard.0;
 
         GdipSetSmoothingMode(g, 4);
-        GdipSetInterpolationMode(g, 3);
+
         GdipSetTextRenderingHint(g, 3);
+        let mut pending = false;
         for op in ops {
             let start = self.timings.as_ref().map(|_| Instant::now());
+            // Complete any pending GDI+ writes before borrowing the DIB.
+            if matches!(op, Op::Glass(..) | Op::Image(..)) {
+                if pending {
+                    check(GdipFlush(g, 1))?;
+                    pending = false;
+                }
+            } else {
+                pending = true;
+            }
             match op {
                 Op::Box(r, rad, c) => {
                     if r.w <= 0. || r.h <= 0. {
@@ -374,20 +398,18 @@ impl Painter {
                     } else {
                         self.icons.pixels(k, n, *c)
                     };
-                    if let Some(data) = src {
-                        let img = Image::new(n as i32, n as i32, data.as_ptr().cast_mut())?;
-                        img.blit(g, *r, rect(0., 0., n as f32, n as f32));
+                    if let Some(image) = src.and_then(|v| PixmapRef::from_bytes(v, n, n)) {
+                        let mut target = canvas()?;
+                        blit(&mut target, image, rect(0., 0., n as f32, n as f32), *r);
                     }
                 }
                 Op::Glass(r, rad, c) => {
                     let surface = self.lenses.get(*c);
-                    let img = Image::new(
-                        surface.w as i32,
-                        surface.h as i32,
-                        surface.data.as_ptr().cast_mut(),
-                    )?;
+                    let image = PixmapRef::from_bytes(&surface.data, surface.w, surface.h)
+                        .ok_or("无效的玻璃纹理")?;
+                    let mut target = canvas()?;
                     for (src, area) in surface.slices(*r, *rad) {
-                        img.blit(g, area, src)
+                        blit(&mut target, image, src, area);
                     }
                 }
             }
