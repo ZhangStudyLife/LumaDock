@@ -146,8 +146,23 @@ pub struct Host {
     rescan: bool,
     expose: bool,
 }
+fn display_scale() -> f32 {
+    #[cfg(not(feature = "native-gpu"))]
+    {
+        webkit::scale()
+    }
+    #[cfg(feature = "native-gpu")]
+    {
+        std::env::var("GDK_SCALE")
+            .ok()
+            .and_then(|s| s.parse::<u32>().ok())
+            .unwrap_or(1)
+            .clamp(1, 8) as f32
+    }
+}
 impl Host {
     pub fn new() -> Result<Self> {
+        #[cfg(not(feature = "native-gpu"))]
         webkit::init()?;
         let (c, screen) = x11rb::connect(None)?;
         let a = Atoms::new(&c)?.reply()?;
@@ -255,7 +270,7 @@ impl Host {
         })
     }
     pub fn monitors(&self) -> Vec<Monitor> {
-        let scale = webkit::scale();
+        let scale = display_scale();
         let sc = &self.c.setup().roots[self.screen];
         let mut out = vec![];
         if let Some(reply) = randr::get_monitors(&self.c, self.root, true)
@@ -356,7 +371,7 @@ impl Host {
                 .reply()
                 .ok()?
                 .dst_y
-                < (39. * webkit::scale()) as i16;
+                < (39. * display_scale()) as i16;
         let _ = c.change_window_attributes(
             w,
             &ChangeWindowAttributesAux::new()
