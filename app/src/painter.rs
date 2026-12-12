@@ -28,7 +28,7 @@ extern "system" {
     fn GdipDisposeImage(image: Ptr) -> i32;
     fn GdipGetImageGraphicsContext(image: Ptr, g: *mut Ptr) -> i32;
     fn GdipDeleteGraphics(g: Ptr) -> i32;
-    fn GdipGraphicsClear(g: Ptr, color: u32) -> i32;
+
     fn GdipSetSmoothingMode(g: Ptr, mode: i32) -> i32;
     fn GdipSetInterpolationMode(g: Ptr, mode: i32) -> i32;
     fn GdipSetTextRenderingHint(g: Ptr, mode: i32) -> i32;
@@ -141,6 +141,8 @@ pub(crate) struct Painter {
     fonts: HashMap<u32, Ptr>,
     icons: Icons,
     lenses: crate::glass::Textures,
+    backgrounds: HashMap<Kind, (i32, i32, Vec<Op>, Vec<u8>)>,
+    canvas: Option<(i32, i32, Bitmap)>,
 }
 impl Drop for Painter {
     fn drop(&mut self) {
@@ -175,6 +177,8 @@ impl Painter {
             fonts: HashMap::new(),
             icons: Default::default(),
             lenses: Default::default(),
+            backgrounds: Default::default(),
+            canvas: None,
         };
         check(GdipCreateSolidFill(0xffffffff, &mut painter.brush))?;
         check(GdipCreatePath(0, &mut painter.path))?;
@@ -195,20 +199,104 @@ impl Painter {
     pub(crate) unsafe fn draw(&mut self, w: HWND, s: &Scene) -> Result<()> {
         let width = s.area.w.round() as i32;
         let height = s.area.h.round() as i32;
-        let bitmap = Bitmap::new(width, height);
+        // Recycle the Dock DIB across pointer frames. Panel buffers are short lived.
+        let temporary;
+        let bitmap = if s.kind == Kind::Dock {
+            if self
+                .canvas
+                .as_ref()
+                .is_none_or(|(w, h, _)| (*w, *h) != (width, height))
+            {
+                self.canvas = Some((width, height, Bitmap::new(width, height)));
+            }
+            &self.canvas.as_ref().unwrap().2
+        } else {
+            temporary = Bitmap::new(width, height);
+            &temporary
+        };
         if bitmap.data.is_null() {
             return Err("无法分配窗口表面".into());
         }
-        let dst = Image::new(width, height, bitmap.data)?;
+        let dc = bitmap.dc;
+        let pixels = bitmap.data;
+        let bytes = (width * height * 4) as usize;
+        let fixed = match s.kind {
+            Kind::Dock if matches!(s.ops.first(), Some(Op::Glass(..))) => s
+                .ops
+                .iter()
+                .take_while(|item| matches!(item, Op::Glass(..) | Op::Box(_, _, _)))
+                .count()
+                .min(35),
+            Kind::Bar | Kind::Panel if matches!(s.ops.first(), Some(Op::Glass(..))) => 1,
+            _ => 0,
+        };
+        if fixed > 0 && bytes <= 2_000_000 {
+            if self
+                .backgrounds
+                .get(&s.kind)
+                .is_none_or(|(x, y, ops, _)| *x != width || *y != height || ops != &s.ops[..fixed])
+            {
+                let mut base = vec![0u8; bytes];
+                self.paint(base.as_mut_ptr(), width, height, s, &s.ops[..fixed])?;
+                self.backgrounds
+                    .insert(s.kind, (width, height, s.ops[..fixed].to_vec(), base));
+            }
+            let base = &self.backgrounds[&s.kind].3;
+            std::ptr::copy_nonoverlapping(base.as_ptr(), pixels, bytes);
+            self.paint(pixels, width, height, s, &s.ops[fixed..])?;
+        } else {
+            std::ptr::write_bytes(pixels, 0, bytes);
+            self.paint(pixels, width, height, s, &s.ops)?;
+        }
+        let pt = POINT {
+            x: s.area.x.round() as i32,
+            y: s.area.y.round() as i32,
+        };
+        let sz = SIZE {
+            cx: width,
+            cy: height,
+        };
+        let blend = BLENDFUNCTION {
+            BlendOp: 0,
+            BlendFlags: 0,
+            SourceConstantAlpha: 255,
+            AlphaFormat: AC_SRC_ALPHA as u8,
+        };
+        if UpdateLayeredWindow(
+            w,
+            null_mut(),
+            &pt,
+            &sz,
+            dc,
+            &POINT::default(),
+            0,
+            &blend,
+            ULW_ALPHA,
+        ) == 0
+        {
+            return Err(std::io::Error::last_os_error().into());
+        }
+        Ok(())
+    }
+
+    unsafe fn paint(
+        &mut self,
+        data: *mut u8,
+        width: i32,
+        height: i32,
+        s: &Scene,
+        ops: &[Op],
+    ) -> Result<()> {
+        let dst = Image::new(width, height, data)?;
         let mut graphics = null_mut();
         check(GdipGetImageGraphicsContext(dst.0, &mut graphics))?;
         let guard = Graphics(graphics);
         let g = guard.0;
-        GdipGraphicsClear(g, 0);
+
         GdipSetSmoothingMode(g, 4);
         GdipSetInterpolationMode(g, 3);
         GdipSetTextRenderingHint(g, 3);
-        for op in &s.ops {
+        for op in ops {
             match op {
                 Op::Box(r, rad, c) => {
                     if r.w <= 0. || r.h <= 0. {
@@ -284,34 +372,6 @@ impl Painter {
         }
         drop(guard);
         drop(dst);
-        let pt = POINT {
-            x: s.area.x.round() as i32,
-            y: s.area.y.round() as i32,
-        };
-        let sz = SIZE {
-            cx: width,
-            cy: height,
-        };
-        let blend = BLENDFUNCTION {
-            BlendOp: 0,
-            BlendFlags: 0,
-            SourceConstantAlpha: 255,
-            AlphaFormat: AC_SRC_ALPHA as u8,
-        };
-        if UpdateLayeredWindow(
-            w,
-            null_mut(),
-            &pt,
-            &sz,
-            bitmap.dc,
-            &POINT::default(),
-            0,
-            &blend,
-            ULW_ALPHA,
-        ) == 0
-        {
-            return Err(std::io::Error::last_os_error().into());
-        }
         Ok(())
     }
 }

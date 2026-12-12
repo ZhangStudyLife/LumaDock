@@ -15,9 +15,9 @@ use std::{
 #[cfg(all(windows, feature = "native-gpu"))]
 mod bench;
 mod config;
-#[cfg(all(windows, feature = "native-gpu"))]
+#[cfg(feature = "native-gpu")]
 mod glass;
-const NATIVE: bool = cfg!(all(windows, feature = "native-gpu"));
+const NATIVE: bool = cfg!(feature = "native-gpu");
 #[cfg(windows)]
 mod icon_cache;
 #[cfg(windows)]
@@ -307,7 +307,7 @@ enum Input {
     Point(Kind, f32, f32, i32),
 }
 fn main() {
-    #[cfg(all(windows, feature = "native-gpu"))]
+    #[cfg(feature = "native-gpu")]
     if std::env::args_os()
         .nth(1)
         .is_some_and(|v| v == "--glass-pass")

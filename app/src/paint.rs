@@ -22,7 +22,7 @@ impl Rect {
 }
 #[derive(PartialEq, Clone)]
 pub enum Op {
-    #[cfg(all(windows, feature = "native-gpu"))]
+    #[cfg(feature = "native-gpu")]
     Glass(Rect, f32, u32),
     Box(Rect, f32, u32),
     Text(Rect, String, f32, u32),
@@ -75,7 +75,7 @@ impl Scene {
         if color >> 24 == 0 {
             return;
         }
-        #[cfg(all(windows, feature = "native-gpu"))]
+        #[cfg(feature = "native-gpu")]
         if matches!(self.kind, Kind::Panel | Kind::Bar)
             || (self.kind == Kind::Dock && r.w.max(r.h) > 130.)
         {
@@ -87,7 +87,7 @@ impl Scene {
         } else {
             self.block(r, rad, color);
         }
-        #[cfg(not(all(windows, feature = "native-gpu")))]
+        #[cfg(not(feature = "native-gpu"))]
         self.block(r, rad, color);
         let h = (r.h * 0.45).min(32.);
         for i in 0..h as usize {

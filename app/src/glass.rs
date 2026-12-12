@@ -6,6 +6,12 @@ use std::{
     ffi::{CStr, CString},
     ptr::{null, null_mut},
 };
+#[cfg(not(windows))]
+#[path = "egl.rs"]
+mod egl;
+#[cfg(not(windows))]
+use egl::*;
+#[cfg(windows)]
 use windows_sys::Win32::{
     Foundation::*,
     Graphics::{Gdi::*, OpenGL::*},
@@ -138,11 +144,13 @@ impl Textures {
     }
 }
 
+#[cfg(windows)]
 struct Context {
     window: HWND,
     dc: HDC,
     gl: HGLRC,
 }
+#[cfg(windows)]
 impl Drop for Context {
     fn drop(&mut self) {
         unsafe {
@@ -155,6 +163,7 @@ impl Drop for Context {
         }
     }
 }
+#[cfg(windows)]
 impl Context {
     unsafe fn open() -> Option<Self> {
         let name: Vec<u16> = "STATIC\0".encode_utf16().collect();

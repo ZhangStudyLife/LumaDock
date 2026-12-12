@@ -268,6 +268,7 @@ impl Bridge {
 mod tests {
     use super::*;
     #[test]
+    #[cfg(not(feature = "native-gpu"))]
     fn ships_webgl_engine_and_css() {
         let index = ASSETS.iter().find(|(k, _)| *k == "index.html").unwrap().1;
         let html = std::str::from_utf8(index).unwrap();

@@ -167,7 +167,12 @@ pub fn run() -> Result<()> {
                 }
                 clicks += 1;
                 seq += 1;
-                next = now + Duration::from_millis(if phase == "warm" { 300 } else { 3000 });
+                next = now
+                    + Duration::from_millis(if phase == "warm" && seconds < 600 {
+                        300
+                    } else {
+                        3000
+                    });
                 hover = 1;
             }
             if hover > 0 && hover < 6 {

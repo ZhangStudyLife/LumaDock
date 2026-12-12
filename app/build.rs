@@ -21,9 +21,7 @@ fn collect(dir: &Path, root: &Path, out: &mut String) {
     }
 }
 fn main() {
-    if env::var_os("CARGO_FEATURE_NATIVE_GPU").is_some()
-        && env::var("CARGO_CFG_TARGET_OS").unwrap() == "windows"
-    {
+    if env::var_os("CARGO_FEATURE_NATIVE_GPU").is_some() {
         fs::write(
             Path::new(&env::var_os("OUT_DIR").unwrap()).join("renderer.rs"),
             "static ASSETS:&[(&str,&[u8])]=&[];",

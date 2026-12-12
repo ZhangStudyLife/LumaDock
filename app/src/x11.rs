@@ -130,6 +130,8 @@ pub struct Host {
     preview: Option<(u32, u16, u16)>,
     gc: u32,
     icons: Icons,
+    #[cfg(feature = "native-gpu")]
+    lenses: crate::glass::Textures,
     reader: UnixStream,
     writer: Arc<UnixStream>,
     trays: u32,
@@ -229,6 +231,8 @@ impl Host {
             preview: None,
             gc: 0,
             icons: Icons::default(),
+            #[cfg(feature = "native-gpu")]
+            lenses: Default::default(),
             reader,
             writer: Arc::new(writer),
             trays,
@@ -463,6 +467,28 @@ impl Host {
         };
         for op in &s.ops {
             match op {
+                #[cfg(feature = "native-gpu")]
+                Op::Glass(r, radius, c) => {
+                    let surface = self.lenses.get(*c);
+                    let (width, height) = (surface.w as i32, surface.h as i32);
+                    let img = ImageSurface::create_for_data(
+                        surface.data.clone(),
+                        Format::ARgb32,
+                        width,
+                        height,
+                        width * 4,
+                    )?;
+                    for (src, dst) in surface.slices(*r, *radius) {
+                        ctx.save()?;
+                        ctx.rectangle(dst.x as f64, dst.y as f64, dst.w as f64, dst.h as f64);
+                        ctx.clip();
+                        ctx.translate(dst.x as f64, dst.y as f64);
+                        ctx.scale((dst.w / src.w) as f64, (dst.h / src.h) as f64);
+                        ctx.set_source_surface(&img, -src.x as f64, -src.y as f64)?;
+                        ctx.paint()?;
+                        ctx.restore()?;
+                    }
+                }
                 Op::Box(r, radius, c) => {
                     let radius = radius.min(r.h / 2.).min(r.w / 2.).max(0.);
                     color(*c);

@@ -106,6 +106,31 @@ jobs:
         with:
           name: native-gpu
           path: gpu/*
+  native-linux:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/refactor/native'
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          sudo apt-get -o Dir::Etc::sourceparts=- -o Dir::Etc::sourcelist=/etc/apt/sources.list update
+          sudo apt-get install -y libpango1.0-dev libcairo2-dev libdbus-1-dev libpulse-dev libgdk-pixbuf-2.0-dev libwebkit2gtk-4.1-dev libgl-dev libegl-dev xvfb xauth
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.93.0
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: gpu-linux
+          cache-on-failure: true
+      - run: cargo test --locked --features native-gpu
+      - run: cargo build --locked --features native-gpu --release
+      - run: |
+          mkdir -p "$RUNNER_TEMP/lenses"
+          (cd "$RUNNER_TEMP/lenses" && xvfb-run -a "$GITHUB_WORKSPACE/target/release/lumadock" --glass-pass)
+          bash tools/package-deb.sh "$LUMA_VERSION"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-linux
+          path: release/*
   deb:
     needs: build
     strategy:

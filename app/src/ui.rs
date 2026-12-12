@@ -1408,7 +1408,7 @@ impl App {
             }
         }
     }
-    #[cfg(all(windows, feature = "native-gpu"))]
+    #[cfg(feature = "native-gpu")]
     fn native_controls(&self, s: &mut Scene) {
         let icon = |k: &str| format!("{}/{k}", self.cfg.text("devicePack"));
         s.text(rect(17., 12., 105., 34.), "控制中心", 19., INK);
@@ -1570,7 +1570,7 @@ impl App {
             _ if settings => "Luma Dock    ·    偏好设置",
             _ => "Luma Dock",
         };
-        #[cfg(all(windows, feature = "native-gpu"))]
+        #[cfg(feature = "native-gpu")]
         if key == "controls" {
             self.native_controls(&mut s);
             return s;
