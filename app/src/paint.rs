@@ -81,9 +81,7 @@ impl Scene {
         {
             self.ops
                 .push(Op::Glass(r.scale(self.scale), rad * self.scale, color));
-            if self.kind != Kind::Dock {
-                return;
-            }
+            return;
         } else {
             self.block(r, rad, color);
         }
@@ -135,18 +133,14 @@ impl Scene {
                 return;
             }
             let rad = (r.h * 0.42).min(14.);
-            self.block(rect(r.x, r.y + 1.5, r.w, r.h), rad, 0x19304d82);
-            self.block(r, rad, if on { 0xff2c7ce5 } else { 0xcfffffff });
-            self.block(
-                r.inset(1.),
-                rad - 1.,
-                if on { 0xff2c7ce5 } else { 0x8ceaf3ff },
-            );
-            self.block(
-                rect(r.x + rad, r.y, r.w - 2. * rad, 1.),
-                0.,
-                if on { 0x56ffffff } else { 0xecffffff },
-            );
+            self.block(r, rad, if on { 0xff2c7ce5 } else { 0xcff9fcff });
+            if r.w > 64. {
+                self.block(
+                    rect(r.x + rad, r.y, r.w - 2. * rad, 1.),
+                    0.,
+                    if on { 0x56ffffff } else { 0xf5ffffff },
+                );
+            }
             let glyph = match label.as_str() {
                 "×" => "X",
                 "‹" => "ChevronLeft",

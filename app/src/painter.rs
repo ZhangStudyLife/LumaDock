@@ -141,7 +141,7 @@ pub(crate) struct Painter {
     fonts: HashMap<u32, Ptr>,
     icons: Icons,
     lenses: crate::glass::Textures,
-    backgrounds: HashMap<Kind, (i32, i32, Vec<Op>, Vec<u8>)>,
+    slab: Option<(i32, i32, Op, Vec<u8>)>,
     canvas: Option<(i32, i32, Bitmap)>,
 }
 impl Drop for Painter {
@@ -177,7 +177,7 @@ impl Painter {
             fonts: HashMap::new(),
             icons: Default::default(),
             lenses: Default::default(),
-            backgrounds: Default::default(),
+            slab: None,
             canvas: None,
         };
         check(GdipCreateSolidFill(0xffffffff, &mut painter.brush))?;
@@ -220,31 +220,29 @@ impl Painter {
         let dc = bitmap.dc;
         let pixels = bitmap.data;
         let bytes = (width * height * 4) as usize;
-        let fixed = match s.kind {
-            Kind::Dock if matches!(s.ops.first(), Some(Op::Glass(..))) => s
-                .ops
-                .iter()
-                .take_while(|item| matches!(item, Op::Glass(..) | Op::Box(_, _, _)))
-                .count()
-                .min(35),
-            Kind::Bar | Kind::Panel if matches!(s.ops.first(), Some(Op::Glass(..))) => 1,
-            _ => 0,
-        };
-        if fixed > 0 && bytes <= 2_000_000 {
+        // Cache only the fixed slab. The first icon's moving shadow used to
+        // slip into this prefix and invalidate the entire surface every frame.
+        if let Some(base @ Op::Glass(..)) = s
+            .ops
+            .first()
+            .filter(|_| s.kind == Kind::Dock && bytes <= 2_000_000)
+        {
             if self
-                .backgrounds
-                .get(&s.kind)
-                .is_none_or(|(x, y, ops, _)| *x != width || *y != height || ops != &s.ops[..fixed])
+                .slab
+                .as_ref()
+                .is_none_or(|(x, y, op, _)| *x != width || *y != height || op != base)
             {
-                let mut base = vec![0u8; bytes];
-                self.paint(base.as_mut_ptr(), width, height, s, &s.ops[..fixed])?;
-                self.backgrounds
-                    .insert(s.kind, (width, height, s.ops[..fixed].to_vec(), base));
+                let mut data = vec![0u8; bytes];
+                self.paint(data.as_mut_ptr(), width, height, s, &s.ops[..1])?;
+                self.slab = Some((width, height, base.clone(), data));
             }
-            let base = &self.backgrounds[&s.kind].3;
-            std::ptr::copy_nonoverlapping(base.as_ptr(), pixels, bytes);
-            self.paint(pixels, width, height, s, &s.ops[fixed..])?;
+            let data = &self.slab.as_ref().unwrap().3;
+            std::ptr::copy_nonoverlapping(data.as_ptr(), pixels, bytes);
+            self.paint(pixels, width, height, s, &s.ops[1..])?;
         } else {
+            if s.kind == Kind::Dock {
+                self.slab = None;
+            }
             std::ptr::write_bytes(pixels, 0, bytes);
             self.paint(pixels, width, height, s, &s.ops)?;
         }
@@ -257,7 +255,7 @@ impl Painter {
                 } else if s
                     .ops
                     .iter()
-                    .any(|op| matches!(op, Op::Glass(_, _, 0x99fbfcff)))
+                    .any(|op| matches!(op, Op::Glass(_, _, crate::glass::HOVER)))
                 {
                     "hover"
                 } else {

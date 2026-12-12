@@ -1218,7 +1218,7 @@ impl App {
                 #[cfg(feature = "native-gpu")]
                 if self.zoom[i] > 0.14 {
                     let t = self.zoom[i];
-                    let diameter = z * (0.97 + 0.21 * t);
+                    let diameter = z * (1. + 0.19 * t);
                     let lens = pos(
                         axis - diameter / 2.,
                         mid - diameter / 2.,
@@ -1233,24 +1233,26 @@ impl App {
                     dock.ops.push(paint::Op::Glass(
                         lens.scale(m.scale),
                         diameter * 0.5 * m.scale,
-                        0x99fbfcff,
+                        crate::glass::HOVER,
                     ));
-                    let gleam = diameter * 0.28;
+                    let gleam = diameter * 0.18;
                     dock.block(
                         rect(
-                            lens.x + diameter * (0.20 + 0.18 * t),
+                            lens.x + diameter * (0.27 + 0.12 * t),
                             lens.y + diameter * 0.048,
                             gleam,
                             1.8,
                         ),
                         1.,
-                        0xdfffffff,
+                        0xafffffff,
                     );
                 }
                 let special =
                     i + 1 == self.items.len() || (p.on("calendar") && i + 2 == self.items.len());
                 let pack = p.text("dockPack");
-                if special || pack != "original" {
+                let calendar_tile =
+                    NATIVE && pack == "original" && special && i + 1 != self.items.len();
+                if (special || pack != "original") && !calendar_tile {
                     dock.glass(
                         r,
                         z * 0.25,
@@ -1268,7 +1270,7 @@ impl App {
                 if i + 1 == self.items.len() {
                     dock.icon(r.inset(z * 0.15), "original/Settings2".into(), color)
                 } else if special {
-                    if NATIVE && pack == "original" {
+                    if calendar_tile {
                         dock.block(r.inset(0.6), z * 0.24, WHITE);
                         dock.block(rect(r.x, r.y, r.w, z * 0.32), z * 0.14, 0xfffa5262);
                         dock.block(rect(r.x, r.y + z * 0.16, r.w, z * 0.16), 0., 0xfffa5262);
@@ -1682,7 +1684,10 @@ impl App {
             if NATIVE {
                 match key {
                     "settings" => 518.,
-                    "style" => 287.,
+                    "style" | "clock" => 287.,
+                    "icons" => 330.,
+                    "layout" => 518.,
+                    "updates" => 252.,
                     _ => 568.,
                 }
             } else {
@@ -1690,6 +1695,7 @@ impl App {
             }
         } else {
             match key {
+                "menu" if NATIVE => 237.,
                 "menu" => 244.,
                 "media" => 260.,
                 v if v.starts_with("context:") => 146.,
@@ -1740,7 +1746,7 @@ impl App {
         }
         if NATIVE && settings {
             s.icon(rect(21., 15., 20., 20.), "original/Settings2".into(), BLUE);
-            s.text(rect(46., 9., 154., 32.), title, 15., INK);
+            s.text(rect(46., 9., 188., 32.), "Luma Dock  ·  偏好设置", 15., INK);
             s.block(rect(13., 47., width - 26., 38.), 17., 0x2491a5c6);
         } else {
             s.text(rect(36., 8., width - 72., 32.), title, 16., INK);
@@ -2391,7 +2397,7 @@ mod tests {
             assert!(app.frames().iter().any(|s| s.kind == Kind::Dock
                 && s.ops
                     .iter()
-                    .any(|op| matches!(op, paint::Op::Glass(_, _, 0x99fbfcff)))));
+                    .any(|op| matches!(op, paint::Op::Glass(_, _, crate::glass::HOVER)))));
             app.zoom[0] = 1.;
             let dock = app
                 .frames()

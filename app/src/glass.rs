@@ -32,7 +32,7 @@ impl Surface {
             0x19324c => include_bytes!("../glass/19324c.png"),
             0xf4f8ff => include_bytes!("../glass/f4f8ff.png"),
             0x10121b => include_bytes!("../glass/10121b.png"),
-            0xfbfcff => include_bytes!("../glass/fbfcff.png"),
+            0xfbfcff | 0xa0cfff => include_bytes!("../glass/fbfcff.png"),
             _ => include_bytes!("../glass/edf4ff.png"),
         };
         let mut decoder = png::Decoder::new(bytes).read_info().unwrap();
@@ -71,7 +71,8 @@ impl Surface {
 }
 // Generate the fixed optical layers together. Destroying an OpenGL context alone
 // does not release vendor driver heaps; the shader process ends after the pass.
-const CARDS: [(u32, u32, u32, u32); 8] = [
+pub const HOVER: u32 = 0xbaa0cfff;
+const CARDS: [(u32, u32, u32, u32); 9] = [
     (0x243e5b, 512, 156, 52),
     (0xedf5ff, 512, 156, 52),
     (0x181921, 512, 156, 52),
@@ -80,6 +81,7 @@ const CARDS: [(u32, u32, u32, u32); 8] = [
     (0x10121b, 512, 68, 24),
     (0xedf4ff, 320, 320, 50),
     (0xfbfcff, 96, 96, 47),
+    (HOVER & 0xffffff, 96, 96, 47),
 ];
 pub fn generate() -> Result<()> {
     use std::io::Write;
@@ -124,9 +126,7 @@ impl Textures {
             .find(|v| v.0 == (c & 0xffffff))
             .unwrap_or(CARDS[6]);
         let alpha = (c >> 24) as u8;
-        // The moving lens and the slider knob share a texture but have different opacity.
-        let key = if color == 0xfbfcff { c } else { color };
-        if self.cache.get(&key).is_none_or(|entry| entry.1 != alpha) {
+        if self.cache.get(&color).is_none_or(|entry| entry.1 != alpha) {
             let loaded = self
                 .dir
                 .as_ref()
@@ -140,9 +140,9 @@ impl Textures {
                     *value = ((*value as u16 * alpha as u16 + 127) / 255) as u8;
                 }
             }
-            self.cache.insert(key, (image, alpha));
+            self.cache.insert(color, (image, alpha));
         }
-        &self.cache[&key].0
+        &self.cache[&color].0
     }
 }
 
@@ -239,7 +239,8 @@ unsafe fn shade(w: u32, h: u32, r: f32, color: u32, scale: f32) -> Option<Surfac
     );
     let program = gl!("glCreateProgram", unsafe extern "system" fn() -> u32)();
     let mut status = 0;
-    let knob = color == 0xfbfcff;
+    let hover = color == (HOVER & 0xffffff);
+    let knob = color == 0xfbfcff || hover;
     let fragment = if knob {
         include_str!("../glass/control.frag")
     } else {
@@ -393,7 +394,16 @@ unsafe fn shade(w: u32, h: u32, r: f32, color: u32, scale: f32) -> Option<Surfac
     four(loc("BlobMat"), 0., 0., 1.6, 0.35);
     four(loc("AroundBox"), 0., 0., 1., 1.);
     four(loc("Bezel"), 0., 0., 1., 0.);
-    four(loc("Light"), 0., 0., 1., 0.);
+    if hover {
+        three(loc("FrostCenter"), 0.42, 0.62, 0.87);
+        three(loc("FrostEdge"), 0.75, 0.91, 1.);
+        one(loc("Rim"), 0.96);
+        one(loc("Inner"), 0.22);
+        one(loc("Caustic"), 0.24);
+        four(loc("Light"), -16., -45., 46., 0.94);
+    } else {
+        four(loc("Light"), 0., 0., 1., 0.);
+    }
     glViewport(0, 0, w as i32, h as i32);
     glDrawArrays(4, 0, 3);
     let mut data = vec![0u8; (w * h * 4) as usize];
