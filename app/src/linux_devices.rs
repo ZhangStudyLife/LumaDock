@@ -382,7 +382,7 @@ pub fn device(cmd: &str) -> Result<Value> {
             out["wifiList"] = json!(list)
         }
         "connect" => {
-            let (ssid, password) = arg.rsplit_once(':').ok_or("Wi-Fi 参数错误")?;
+            let (ssid, password) = arg.split_once('\n').ok_or("Wi-Fi 参数错误")?;
             if password.is_empty() {
                 output("nmcli", &["device", "wifi", "connect", ssid])?;
             } else {

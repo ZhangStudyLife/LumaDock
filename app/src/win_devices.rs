@@ -319,6 +319,13 @@ pub fn device(cmd: &str) -> Result<Value> {
             v["media"] = media(cmd).unwrap_or_default();
         }
         "battery" => {}
+        "wifi" => wifi(None, &mut v)?,
+        "connect" => wifi(Some(arg), &mut v)?,
+        "output" => {
+            switch_output(arg)?;
+            audio("volume", &mut v)?;
+        }
+        "power" => mode(arg)?,
         "mute" | "volume" => audio(cmd, &mut v)?,
         "set" if arg.starts_with("volume:") => audio(cmd, &mut v)?,
         "brightness" => brightness(cmd, &mut v)?,
@@ -384,4 +391,110 @@ pub fn device(cmd: &str) -> Result<Value> {
         }
     }
     Ok(v)
+}
+
+fn wifi(request: Option<&str>, out: &mut Value) -> Result<()> {
+    use windows::Devices::WiFi::*;
+    use windows::Security::Credentials::PasswordCredential;
+    if WiFiAdapter::RequestAccessAsync()?.join()? != WiFiAccessStatus::Allowed {
+        return Err("请在系统设置中允许 Wi-Fi 和位置访问".into());
+    }
+    let mut found = Vec::new();
+    for adapter in WiFiAdapter::FindAllAdaptersAsync()?.join()? {
+        if request.is_none() {
+            adapter.ScanAsync()?.join()?;
+        }
+        for net in adapter.NetworkReport()?.AvailableNetworks()? {
+            let ssid = net.Ssid()?.to_string();
+            if ssid.is_empty() {
+                continue;
+            }
+            if let Some(req) = request {
+                let Some(password) = req.strip_prefix(&format!("{ssid}\n")) else {
+                    continue;
+                };
+                let kind = WiFiReconnectionKind::Manual;
+                let result = if password.is_empty() {
+                    adapter.ConnectAsync(&net, kind)?.join()?
+                } else {
+                    let cred = PasswordCredential::new()?;
+                    cred.SetPassword(&HSTRING::from(password))?;
+                    adapter
+                        .ConnectWithPasswordCredentialAsync(&net, kind, &cred)?
+                        .join()?
+                };
+                if result.ConnectionStatus()? != WiFiConnectionStatus::Success {
+                    return Err("Wi-Fi 连接失败".into());
+                }
+                return Ok(());
+            }
+            let item = json!([ssid, format!("network:{ssid}")]);
+            if !found.contains(&item) {
+                found.push(item)
+            }
+        }
+    }
+    if request.is_some() {
+        return Err("网络已不可用，请刷新".into());
+    }
+    out["wifiList"] = Value::Array(found);
+    Ok(())
+}
+// Same policy interface and method order used by the original Audio.cs.
+fn switch_output(id: &str) -> Result<()> {
+    use windows::core::{IUnknown, Interface, GUID};
+    #[repr(C)]
+    struct PolicyVtable {
+        base: windows::core::IUnknown_Vtbl,
+        unused: [usize; 10],
+        set_default: unsafe extern "system" fn(
+            *mut std::ffi::c_void,
+            *const u16,
+            i32,
+        ) -> windows::core::HRESULT,
+    }
+    let cls = GUID::from_u128(0x870af99c_171d_4f9e_af0d_e63df40c2bc9);
+    let iid = GUID::from_u128(0xf8679f50_850a_41cf_9c72_430f290290c8);
+    unsafe {
+        let policy: IUnknown = CoCreateInstance(&cls, None, CLSCTX_ALL)?;
+        let mut pointer = null_mut();
+        policy.query(&iid, &mut pointer).ok()?;
+        let vtable = &**(pointer as *const *const PolicyVtable);
+        let _guard = IUnknown::from_raw(pointer);
+        let endpoint = wide(id);
+        for role in 0..3 {
+            (vtable.set_default)(pointer, endpoint.as_ptr(), role).ok()?;
+        }
+    }
+    Ok(())
+}
+fn mode(key: &str) -> Result<()> {
+    use windows::core::GUID;
+    #[link(name = "PowrProf")]
+    extern "system" {
+        fn PowerSetActiveOverlayScheme(scheme: *const GUID) -> u32;
+    }
+    let guid = match key {
+        "power-saver" => GUID::from_u128(0x961cc777_2547_4f9d_8174_7d86181b8a7a),
+        "performance" => GUID::from_u128(0xded574b5_45a0_4f42_8737_46345c09c238),
+        "balanced" => GUID::zeroed(),
+        _ => return Err("未知电源模式".into()),
+    };
+    if unsafe { PowerSetActiveOverlayScheme(&guid) } != 0 {
+        return Err("当前系统或电源计划不支持此模式".into());
+    }
+    Ok(())
+}
+
+// Run on the message-loop thread. Windows clears the execution state on thread exit.
+pub fn keep_awake(on: bool) -> Result<()> {
+    let flags = if on {
+        ES_CONTINUOUS | ES_DISPLAY_REQUIRED
+    } else {
+        ES_CONTINUOUS
+    };
+    if unsafe { SetThreadExecutionState(flags) } == 0 {
+        return Err("无法设置屏幕常亮".into());
+    }
+    Ok(())
 }

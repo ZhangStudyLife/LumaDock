@@ -163,6 +163,9 @@ fn run() -> Result<()> {
                 windows = host.windows();
                 app.sync(&mut windows);
             }
+            #[cfg(windows)]
+            Input::Devices => app.refresh(),
+
             Input::Action(key) => app.command(&key),
             Input::Blur => app.dismiss(),
             Input::Drop(paths) => app.add_paths(paths),
@@ -191,6 +194,8 @@ enum Kind {
 enum Input {
     Wake,
     Stop,
+    #[cfg(windows)]
+    Devices,
     Displays,
     Windows,
     Action(String),

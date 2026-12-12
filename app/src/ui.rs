@@ -22,6 +22,7 @@ pub struct App {
     overlap: bool,
     reveal: Option<Instant>,
     preview: Option<Instant>,
+    leave: Option<Instant>,
     page: usize,
     pub panel: String,
     network: String,
@@ -83,6 +84,7 @@ impl App {
             overlap: false,
             reveal: None,
             preview: None,
+            leave: None,
             page: 0,
             panel: String::new(),
             network: String::new(),
@@ -276,6 +278,9 @@ impl App {
         if let Some(t) = self.check {
             out.push(t)
         }
+        if let Some(t) = self.leave {
+            out.push(t)
+        }
         if let Some(t) = self.preview {
             out.push(t)
         }
@@ -319,6 +324,12 @@ impl App {
         }
         if self.check.is_some_and(|t| now >= t) {
             self.check(false)
+        }
+        if self.leave.is_some_and(|t| now >= t) {
+            self.leave = None;
+            self.hover = None;
+            self.animating = true;
+            self.preview = None;
         }
         if self.preview.is_some_and(|t| now >= t) {
             self.preview = None;
@@ -458,8 +469,12 @@ impl App {
         let cmd = hit.map_or("", |h| h.1.as_str());
         if kind == Kind::Dock || kind == Kind::Preview {
             self.inside = b != -2;
+            if self.inside {
+                self.leave = None
+            }
             if !self.inside {
                 self.left_at = Instant::now();
+                self.leave = Some(self.left_at + ms(110));
             }
             if kind == Kind::Dock {
                 let next = cmd.strip_prefix("item:").and_then(|n| n.parse().ok());
@@ -593,6 +608,22 @@ impl App {
                 s => self.show(s),
             },
             "system" => self.device(key),
+            #[cfg(windows)]
+            "device" if arg == "awake" => {
+                let on = self.devices["awake"] != true;
+                match platform::keep_awake(on) {
+                    Ok(()) => {
+                        self.devices["awake"] = json!(on);
+                        self.status = if on {
+                            "屏幕常亮已开启"
+                        } else {
+                            "屏幕常亮已关闭"
+                        }
+                        .into()
+                    }
+                    Err(e) => self.status = e.to_string(),
+                }
+            }
             "device" => self.device(arg),
             "item" => {
                 let Some((pin, w)) = self.items.get(i) else {
@@ -765,7 +796,7 @@ impl App {
                 }
                 "password" => {
                     let secret = std::mem::take(&mut self.input);
-                    self.device(&format!("connect:{}:{secret}", self.network));
+                    self.device(&format!("connect:{}\n{secret}", self.network));
                     self.dismiss()
                 }
                 "calendar" => {

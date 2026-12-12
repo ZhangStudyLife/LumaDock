@@ -66,7 +66,7 @@ unsafe extern "system" fn proc(w: HWND, m: u32, p: WPARAM, l: LPARAM) -> LRESULT
         },
         BAR if p as u32 == ABN_POSCHANGED => send(Input::Displays),
         WM_DISPLAYCHANGE | WM_DPICHANGED => send(Input::Displays),
-        WM_POWERBROADCAST | WM_DEVICECHANGE => send(Input::Wake),
+        WM_POWERBROADCAST | WM_DEVICECHANGE => send(Input::Devices),
         WM_KILLFOCUS if kind == Some(Kind::Panel) => send(Input::Blur),
         WM_KEYDOWN => {
             let k = match p as u16 {
