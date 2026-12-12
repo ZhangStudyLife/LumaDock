@@ -14,6 +14,8 @@ use std::{
 };
 mod config;
 #[cfg(windows)]
+mod icon_cache;
+#[cfg(windows)]
 mod motion;
 mod paint;
 #[cfg(windows)]
@@ -50,9 +52,12 @@ struct Monitor {
     scale: f32,
 }
 enum Event {
+    #[cfg(windows)]
+    Icons(Vec<(String, u32, String)>),
     Tone(Value),
     Picked(Vec<String>),
     WebReply(u64, Value),
+    Probe(Value),
     Devices(Value),
     #[cfg(windows)]
     Sound(i32, bool),
@@ -135,6 +140,8 @@ fn run() -> Result<()> {
     let mut windows = host.windows();
     app.sync(&mut windows);
     let mut surfaces = HashMap::new();
+    #[cfg(windows)]
+    icon_cache::start(sender.clone());
     platform::subscribe(sender);
     app.refresh();
     if args.get(1).is_some_and(|v| v == "--rollback") {
@@ -144,6 +151,8 @@ fn run() -> Result<()> {
     loop {
         while let Ok(e) = rx.try_recv() {
             match e {
+                #[cfg(windows)]
+                Event::Icons(images) => app.dirty |= icon_cache::install(images),
                 Event::Tone(volume) => host.web_send(
                     "finder",
                     &json!({"type":"volume-feedback","data":volume}).to_string(),
@@ -189,6 +198,18 @@ fn run() -> Result<()> {
             Input::Action(key) => app.web_command(&mut host, &key)?,
             #[cfg(windows)]
             Input::WebWarning(warning) => app.notification = Some(warning),
+            #[cfg(windows)]
+            Input::PanelReady => app.dirty = true,
+            #[cfg(windows)]
+            Input::QuickBlur(epoch) => {
+                if !app.web_picker
+                    && !app.panel.is_empty()
+                    && app.panel != "settings"
+                    && host.quick_blurred(epoch)
+                {
+                    app.dismiss()
+                }
+            }
             Input::Web(view, data) => match bridge.dispatch(&mut app, &mut host, view, &data) {
                 Ok(true) if args.get(1).is_some_and(|v| v == "--updated") => {
                     if let Some(flag) = args.get(2) {
@@ -215,6 +236,7 @@ fn run() -> Result<()> {
             }
         }
     }
+    app.flush_preferences();
     host.close();
     drop(lock);
     if let Some(work) = app.update_stage {
@@ -233,6 +255,10 @@ enum Input {
     Web(String, String),
     #[cfg(windows)]
     WebWarning(String),
+    #[cfg(windows)]
+    PanelReady,
+    #[cfg(windows)]
+    QuickBlur(u64),
     Enter(Kind, bool),
     Wake,
     Stop,

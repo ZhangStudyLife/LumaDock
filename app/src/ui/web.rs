@@ -226,44 +226,89 @@ fn valid_layout(layout: &Value) -> bool {
         })
 }
 
+fn fields(source: &Value, keys: &[&str]) -> Value {
+    let mut data = json!({});
+    for key in keys {
+        if let Some(value) = source.get(*key) {
+            data[*key] = value.clone();
+        }
+    }
+    data
+}
+
 impl App {
-    pub fn web_state(&self, view: &str) -> Value {
-        let mut devices = self.devices.clone();
-        // Lists belong to the active detail pane, never broadcast endpoint IDs to the Dock.
-        if let Some(object) = devices.as_object_mut() {
-            object.retain(|key, _| {
-                matches!(
-                    key.as_str(),
-                    "volume"
-                        | "muted"
-                        | "brightness"
-                        | "wifi"
-                        | "bluetooth"
-                        | "awake"
-                        | "ac"
-                        | "battery"
-                        | "error"
-                )
-            });
+    // The Dock consumes no active-window, device, update or panel state. Keep the
+    // icon bytes out of this comparison, even when a window title changes.
+    fn dock_state(&self) -> Value {
+        let prefs = fields(
+            &self.cfg.prefs,
+            &[
+                "devicePack",
+                "dockPack",
+                "theme",
+                "dockOpacity",
+                "position",
+                "zoom",
+                "motion",
+                "clickMotion",
+                "calendar",
+                "preview",
+                "bounce",
+            ],
+        );
+        let count = self
+            .items
+            .len()
+            .saturating_sub(1 + usize::from(self.cfg.on("calendar")));
+        let items = self.items.iter().take(count).enumerate().map(|(i,(pin,wins))|{
+            let windows=wins.iter().map(|w|json!({"hwnd":w.id.to_string(),"title":w.title})).collect::<Vec<_>>();
+            json!({"path":pin.path,"name":pin.name,"pinned":i<self.cfg.pins.len(),"wins":windows})
+        }).collect::<Vec<_>>();
+        json!({"prefs":prefs,"items":items,"hidden":self.hidden,"geo":self.web_geometry()})
+    }
+
+    fn player_state(&self, details: bool) -> Value {
+        if !self.media.is_object() {
+            return json!({});
         }
-        devices["brightnessWritable"] = json!(devices["brightness"].is_number());
-        if !devices["awake"].is_boolean() {
-            devices["awake"] = json!(false)
+        let mut media = fields(
+            &self.media,
+            &[
+                "source", "title", "artist", "playing", "error", "busy", "previous", "play",
+                "pause", "next",
+            ],
+        );
+        if !media["title"].is_string() {
+            return media;
         }
-        let show_media = view == "finder" || (view == "quick" && self.panel == "media");
-        let mut media = if show_media && self.media.is_object() {
-            self.media.clone()
-        } else {
-            json!({})
-        };
-        if media.is_object() && media["title"].is_string() {
-            if !media["source"].is_string() {
-                media["source"] = json!("系统媒体")
+        if !media["source"].is_string() {
+            media["source"] = json!("系统媒体")
+        }
+        for key in ["previous", "play", "pause", "next"] {
+            if media[key].is_null() {
+                media[key] = json!(true)
             }
-            let end = media["duration"].as_f64().unwrap_or_default();
-            let elapsed = self.media_time.elapsed().as_millis() as i64;
+        }
+        if details {
+            for key in [
+                "album",
+                "duration",
+                "position",
+                "rate",
+                "updatedAt",
+                "status",
+                "seek",
+                "seekMin",
+                "seekMax",
+            ] {
+                if let Some(v) = self.media.get(key) {
+                    media[key] = v.clone()
+                }
+            }
             if !media["updatedAt"].is_number() {
-                media["updatedAt"] = json!(Local::now().timestamp_millis() - elapsed)
+                media["updatedAt"] = json!(
+                    Local::now().timestamp_millis() - self.media_time.elapsed().as_millis() as i64
+                );
             }
             if !media["status"].is_string() {
                 media["status"] = json!(if media["playing"] == true {
@@ -272,13 +317,9 @@ impl App {
                     "Paused"
                 })
             }
-            for name in ["previous", "play", "pause", "next"] {
-                if media[name].is_null() {
-                    media[name] = json!(true)
-                }
-            }
-            if media["seek"].is_null() {
-                media["seek"] = json!(end > 0.0)
+            let end = media["duration"].as_f64().unwrap_or_default();
+            if !media["seek"].is_boolean() {
+                media["seek"] = json!(end > 0.)
             }
             if !media["seekMin"].is_number() {
                 media["seekMin"] = json!(0)
@@ -287,65 +328,139 @@ impl App {
                 media["seekMax"] = json!(end)
             }
         }
-        let open = QUICK.contains(&self.panel.as_str());
-        let active = self
-            .windows
-            .iter()
-            .find(|w| w.active)
-            .map(|w| {
-                let pin = Pin::from(w.path.clone());
-                self.cfg
-                    .pins
-                    .iter()
-                    .find(|p| p.key() == pin.key())
-                    .map(|p| p.name.clone())
-                    .unwrap_or(pin.name)
-            })
-            .unwrap_or_else(|| "桌面".into());
-        let shortcut = self.cfg.text("folderShortcut");
-        let mut state = json!({"prefs":self.cfg.prefs,"items":[],"hidden":self.hidden,"active":active,
-          "devices":devices,"media":media,"quickOpen":open,"quickMode":self.panel,
-          "fromCenter":self.from_center,"activeFolderShortcut":(shortcut!="off").then_some(shortcut),
-          "displays":self.monitors.iter().enumerate().map(|(i,m)|json!({"id":m.id,"name":format!("显示器 {}",i+1)})).collect::<Vec<_>>()});
+        media
+    }
+
+    pub fn web_state(&self, view: &str) -> Value {
         if view == "dock" {
-            let count = self
-                .items
-                .len()
-                .saturating_sub(1 + usize::from(self.cfg.on("calendar")));
-            state["items"]=Value::Array(self.items.iter().take(count).enumerate().map(|(i,(pin,wins))|{
-                let windows=wins.iter().map(|w|json!({"hwnd":w.id.to_string(),"title":w.title})).collect::<Vec<_>>();
-                json!({"path":pin.path,"name":pin.name,"pinned":i<self.cfg.pins.len(),"wins":windows,
-                    "icon":crate::webview::icon_url(&pin.path)})
-            }).collect());
-        } else if view == "quick" {
-            state["folderPaths"] = json!(self.cfg.folder_paths);
-            if self.devices["hotspot"].is_object() {
-                state["hotspot"] = self.devices["hotspot"].clone();
-            }
-            let mode = self.panel.as_str();
-            if matches!(mode, "volume" | "brightness" | "battery") {
-                let mut value = hardware(&self.devices, mode);
-                if !self.status.is_empty() {
-                    value["error"] = json!(self.status)
-                }
-                state["hardware"] = json!({(mode):value});
-            }
-        } else if view.starts_with("settings") {
-            let progress = self.cancel.as_ref().map(|_| {
-                let pc = self
-                    .status
-                    .split_whitespace()
-                    .last()
-                    .and_then(|v| v.strip_suffix('%'))
-                    .and_then(|v| v.parse::<u32>().ok())
-                    .unwrap_or(0);
-                json!({"label":"正在下载","percent":pc})
-            });
-            state["updateInfo"] = json!({"current":VERSION,"checking":self.checking,"progress":progress,
-                "available":self.version.as_ref().map(|r|json!({"version":r.version}))});
-            state["loginRevision"] = json!(self.cfg.on("autoStart"));
+            return self.dock_state();
         }
-        state
+        let open = QUICK.contains(&self.panel.as_str());
+        let mode = if open { self.panel.as_str() } else { "" };
+        let shortcut = self.cfg.text("folderShortcut");
+        if view == "finder" {
+            let prefs = fields(
+                &self.cfg.prefs,
+                &[
+                    "devicePack",
+                    "theme",
+                    "barLayout",
+                    "barOpacity",
+                    "barDragSnap",
+                    "barGap",
+                    "barIconSize",
+                    "brightnessPercent",
+                    "volumePercent",
+                    "batteryPercent",
+                    "centerClock",
+                    "clickMotion",
+                    "showWeekday",
+                    "showSeconds",
+                    "dateFormat",
+                    "timeFormat",
+                    "volumeFeedback",
+                ],
+            );
+            let active = self
+                .windows
+                .iter()
+                .find(|w| w.active)
+                .map(|w| {
+                    let pin = Pin::from(w.path.clone());
+                    self.cfg
+                        .pins
+                        .iter()
+                        .find(|p| p.key() == pin.key())
+                        .map(|p| p.name.clone())
+                        .unwrap_or(pin.name)
+                })
+                .unwrap_or_else(|| "桌面".into());
+            let devices = fields(
+                &self.devices,
+                &[
+                    "brightness",
+                    "volume",
+                    "muted",
+                    "wifi",
+                    "bluetooth",
+                    "error",
+                ],
+            );
+            let mut state = json!({"prefs":prefs,"active":active,"devices":devices,"quickOpen":open,"quickMode":mode});
+            if !prefs["barLayout"]["hidden"]
+                .as_array()
+                .is_some_and(|a| a.iter().any(|v| v == "media"))
+            {
+                state["media"] = self.player_state(false);
+            }
+            return state;
+        }
+        if view == "quick" {
+            let mut state = json!({"prefs":{"devicePack":self.cfg.prefs["devicePack"]},"devices":{},
+                "quickOpen":open,"quickMode":mode,"fromCenter":open && self.from_center});
+            match mode {
+                "controls" => {
+                    let mut devices = fields(
+                        &self.devices,
+                        &[
+                            "volume",
+                            "muted",
+                            "brightness",
+                            "wifi",
+                            "bluetooth",
+                            "awake",
+                            "error",
+                        ],
+                    );
+                    devices["brightnessWritable"] = json!(devices["brightness"].is_number());
+                    state["devices"] = devices;
+                    if self.devices["hotspot"].is_object() {
+                        state["hotspot"] = self.devices["hotspot"].clone();
+                    }
+                }
+                "volume" | "brightness" | "battery" => {
+                    if mode == "volume" {
+                        state["devices"] = fields(&self.devices, &["volume", "muted"])
+                    }
+                    if mode == "battery" {
+                        state["devices"] = fields(&self.devices, &["awake"])
+                    }
+                    let mut value = hardware(&self.devices, mode);
+                    if !self.status.is_empty() {
+                        value["error"] = json!(self.status)
+                    }
+                    state["hardware"] = json!({(mode):value});
+                }
+                "wifi" | "bluetooth" => state["devices"] = fields(&self.devices, &[mode]),
+                "media" => {
+                    state["prefs"]["clickMotion"] = json!(self.cfg.on("clickMotion"));
+                    state["media"] = self.player_state(true)
+                }
+                "folders" => {
+                    state["folderPaths"] = json!(self.cfg.folder_paths);
+                    state["activeFolderShortcut"] = json!((shortcut != "off").then_some(shortcut));
+                }
+                "calendar" => state["prefs"]["weatherCity"] = self.cfg.prefs["weatherCity"].clone(),
+                _ => {}
+            }
+            return state;
+        }
+        let progress = self.cancel.as_ref().map(|_| {
+            let pc = self
+                .status
+                .split_whitespace()
+                .last()
+                .and_then(|v| v.strip_suffix('%'))
+                .and_then(|v| v.parse::<u32>().ok())
+                .unwrap_or(0);
+            json!({"label":"正在下载","percent":pc})
+        });
+        json!({"prefs":self.cfg.prefs,"devices":fields(&self.devices,&["volume","muted","brightness"]),
+            "activeFolderShortcut":(shortcut!="off").then_some(shortcut),
+            "displays":self.monitors.iter().enumerate().map(|(i,m)|json!({"id":m.id,"name":format!("显示器 {}",i+1)})).collect::<Vec<_>>(),
+            "loginRevision":self.cfg.on("autoStart"),
+            "updateInfo":{"current":VERSION,"checking":self.checking,"progress":progress,
+                "available":self.version.as_ref().map(|r|json!({"version":r.version}))}})
     }
 
     pub fn web_quick(&mut self, mode: &str, x: f32, from_center: bool, from_dock: bool) {
@@ -367,7 +482,7 @@ impl App {
         self.from_center = from_center;
         self.calendar_from_dock = from_dock;
         if mode == "controls" {
-            self.sender.work(|| Ok(Event::Devices(probe()?)))
+            self.sender.work(|| Ok(Event::Probe(probe()?)))
         }
     }
 
@@ -424,8 +539,14 @@ impl App {
         {
             self.dismiss();
         }
-        self.next_clock = Instant::now();
-        self.save();
+        if changes.contains_key("showSeconds") {
+            self.next_clock = Instant::now()
+        }
+        if changes.contains_key("calendar") || changes.contains_key("showRunning") {
+            self.rebuild()
+        }
+        self.save_after = Some(Instant::now() + ms(160));
+        self.dirty = true;
         Ok(())
     }
 
@@ -475,7 +596,7 @@ impl App {
     fn web_radio(&self, cmd: &'static str) {
         self.sender.work(move || {
             platform::device(cmd)?;
-            Ok(Event::Devices(probe()?))
+            Ok(Event::Probe(probe()?))
         })
     }
 
@@ -546,7 +667,7 @@ impl App {
         match cmd {
             "ready" => {
                 if view == "finder" {
-                    self.sender.work(|| Ok(Event::Devices(probe()?)))
+                    self.sender.work(|| Ok(Event::Probe(probe()?)))
                 }
                 self.dirty = true;
             }
@@ -886,4 +1007,73 @@ fn wifi_list(action: &str, id: &str) -> Result<Value> {
         items.push(json!({"name":name,"id":name,"connected":connected,"saved":connected||saved.contains(&name),"secure":secure,"signal":signal}));
     }
     Ok(json!({"items":items}))
+}
+
+#[cfg(test)]
+mod view_tests {
+    use super::*;
+
+    fn views() -> App {
+        let (tx, _) = mpsc::channel();
+        let cfg = Config {
+            pins: vec![Pin::from("demo.exe".into())],
+            ..Config::default()
+        };
+        let mut app = App::new(
+            cfg,
+            PathBuf::new(),
+            Sender {
+                tx,
+                wake: Arc::new(|| {}),
+            },
+            vec![Monitor {
+                id: "main".into(),
+                scale: 1.,
+                rect: rect(0., 0., 1920., 1080.),
+            }],
+        );
+        app.rebuild();
+        app
+    }
+
+    #[test]
+    fn dock_ignores_audio_panel_and_hover_events() {
+        let mut app = views();
+        let state = app.web_state("dock");
+        assert_eq!(state["items"].as_array().unwrap().len(), 1);
+        assert!(state["items"][0].get("icon").is_none());
+        assert!(state.get("devices").is_none());
+        app.devices = json!({"volume":41,"brightness":80,"volumeList":[["sink","id"]]});
+        app.panel = "volume".into();
+        app.web_hover = true;
+        app.media = json!({"title":"track","playing":true});
+        assert_eq!(state, app.web_state("dock"));
+        app.cfg.prefs["dockOpacity"] = json!(57);
+        assert_ne!(state, app.web_state("dock"));
+    }
+
+    #[test]
+    fn hidden_quick_and_active_views_receive_only_their_fields() {
+        let mut app = views();
+        let closed = app.web_state("quick");
+        assert_eq!(closed["quickOpen"], false);
+        assert!(closed["prefs"]["devicePack"].is_string());
+        assert!(closed["devices"].is_object());
+        app.cfg.prefs["barLayout"]["hidden"] = json!([]);
+        app.media = json!({"title":"track","position":1,"duration":20,"updatedAt":55});
+        let finder = app.web_state("finder");
+        let settings = app.web_state("settings");
+        app.media["position"] = json!(2);
+        assert_eq!(finder, app.web_state("finder"));
+        app.panel = "media".into();
+        assert_eq!(settings, app.web_state("settings"));
+        assert_eq!(app.web_state("quick")["media"]["position"], 2);
+        app.panel = "wifi".into();
+        let wifi = app.web_state("quick");
+        app.devices["volume"] = json!(18);
+        assert_eq!(wifi, app.web_state("quick"));
+        assert_eq!(app.web_state("finder")["devices"]["volume"], 18);
+        app.dismiss();
+        assert_eq!(closed, app.web_state("quick"));
+    }
 }

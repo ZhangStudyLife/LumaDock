@@ -10,6 +10,7 @@ function host(hash, webgl = true) {
   if (hash === '#dock') {
     page.chrome = { webview: {
       postMessage: send,
+      addEventListener(key, fn) { events['native-' + key] = fn },
       postMessageWithAdditionalObjects(json, files) { send(json); this.files = files },
     }}
   } else {
@@ -60,4 +61,24 @@ test('Escape in a child view returns to the control center before dismissing', (
   assert.deepEqual(messages, [
     {seq: 2, cmd: 'center-page', arg: 'controls'}, {seq: 3, cmd: 'dismiss', arg: null},
   ])
+})
+
+
+test('native WebView2 updates carry icons by path without resending unchanged data', () => {
+  const { page, events } = host('#dock')
+  let current
+  page.dock.listen(data => { current = data })
+  const publish = (paths, icons) => events['native-message']({
+    data: {type: 'state', data: {items: paths.map(path => ({path}))}, icons},
+  })
+  publish(['a', 'b'], {a: 'image A'})
+  assert.deepEqual(current.items.map(item => item.icon), ['image A', ''])
+  publish(['b', 'a'], {b: 'image B'})
+  assert.deepEqual(current.items.map(item => item.icon), ['image B', 'image A'])
+  publish(['a'])
+  publish(['a', 'b'])
+  assert.deepEqual(current.items.map(item => item.icon), ['image A', ''])
+  assert.equal(events.message, undefined)
+  page.lumaReceive({type: 'state', data: {items: [{path: 'a', icon: 'legacy'}]}})
+  assert.equal(current.items[0].icon, 'legacy')
 })

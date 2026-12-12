@@ -1,6 +1,16 @@
 use super::*;
 
 impl App {
+    pub fn icon_pixels(&self) -> u32 {
+        let zoom = if self.cfg.on("motion") {
+            self.cfg.num("zoom").max(1.)
+        } else {
+            1.
+        };
+        let pixels = (self.cfg.num("size") * self.monitor().scale * zoom * 1.1).ceil() as u32;
+        pixels.clamp(64, 512).next_power_of_two()
+    }
+
     // All layout calculations match the original renderer's CSS pixel coordinates.
     pub fn web_geometry(&self) -> Value {
         let m = self.monitor();
@@ -310,6 +320,12 @@ impl App {
         };
         match cmd {
             "graphics" => {
+                #[cfg(windows)]
+                if matches!(view, "settings" | "quick") {
+                    host.panel_loaded(view)?;
+                    self.dirty = true;
+                }
+
                 let enabled = arg["webgl2"] == true;
                 if !enabled {
                     self.notification = Some(

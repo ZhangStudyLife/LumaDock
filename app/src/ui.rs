@@ -52,7 +52,8 @@ pub struct App {
     version: Option<update::Release>,
     cancel: Option<Arc<AtomicBool>>,
     busy: bool,
-    pending: Option<String>,
+    pending: std::collections::VecDeque<String>,
+    save_after: Option<Instant>,
     hidden: bool,
     anchor: f32,
 }
@@ -121,7 +122,8 @@ impl App {
             version: None,
             cancel: None,
             busy: false,
-            pending: None,
+            pending: Default::default(),
+            save_after: None,
             hidden: false,
             anchor: 0.,
         }
@@ -133,13 +135,29 @@ impl App {
             .unwrap_or(&self.monitors[0])
     }
     pub fn sync(&mut self, windows: &mut [Window]) {
+        #[cfg(windows)]
+        if let Some((full, overlap)) = platform::foreground_coverage(self.monitor()) {
+            if (full, overlap) != (self.full, self.overlap) {
+                self.full = full;
+                self.overlap = overlap;
+                self.reveal = None;
+                self.dirty = true;
+            }
+        }
         if !self.items.is_empty() && self.windows.as_slice() == windows {
-            self.dirty = true;
+            // X11 also uses this path for Expose, Windows only for client changes.
+            #[cfg(not(windows))]
+            {
+                self.dirty = true;
+            }
             return;
         }
         self.windows = windows.to_vec();
-        self.full = windows.iter().any(|w| w.active && w.full);
-        self.overlap = windows.iter().any(|w| w.active && w.overlap);
+        #[cfg(not(windows))]
+        {
+            self.full = windows.iter().any(|w| w.active && w.full);
+            self.overlap = windows.iter().any(|w| w.active && w.overlap);
+        }
         self.rebuild()
     }
     fn rebuild(&mut self) {
@@ -163,7 +181,15 @@ impl App {
         self.hover = self.hover.filter(|i| *i < self.items.len());
         self.dirty = true;
     }
+    pub fn flush_preferences(&mut self) {
+        if self.save_after.take().is_some() {
+            if let Err(e) = self.cfg.save(&self.dir) {
+                self.notification = Some(format!("保存失败  {e}"))
+            }
+        }
+    }
     fn save(&mut self) {
+        self.save_after = None;
         if let Err(e) = self.cfg.save(&self.dir) {
             self.status = format!("保存失败  {e}")
         }
@@ -174,9 +200,26 @@ impl App {
     }
     fn device(&mut self, key: &str) {
         if self.busy {
-            if key != "status" {
-                self.pending = Some(key.into())
+            if key == "status" {
+                return;
             }
+            if let Some(last) = self.pending.back_mut() {
+                if key.starts_with("set:")
+                    && last.rsplit_once(':').map(|v| v.0) == key.rsplit_once(':').map(|v| v.0)
+                {
+                    *last = key.to_owned();
+                    return;
+                }
+                if key == last
+                    && matches!(
+                        key,
+                        "controls" | "volume" | "brightness" | "battery" | "media"
+                    )
+                {
+                    return;
+                }
+            }
+            self.pending.push_back(key.into());
             return;
         }
         self.busy = true;
@@ -243,6 +286,8 @@ impl App {
     pub fn accept(&mut self, event: Event) {
         self.dirty = true;
         match event {
+            #[cfg(windows)]
+            Event::Icons(_) => unreachable!("handled by icon cache"),
             Event::Tone(_) | Event::WebReply(..) | Event::Picked(_) => {
                 unreachable!("routed by desktop host")
             }
@@ -251,6 +296,13 @@ impl App {
             Event::Sound(volume, muted) => {
                 self.devices["volume"] = json!(volume);
                 self.devices["muted"] = json!(muted);
+            }
+            Event::Probe(val) => {
+                if let Some(map) = val.as_object() {
+                    for (k, v) in map {
+                        self.devices[k] = v.clone()
+                    }
+                }
             }
             Event::Devices(val) => {
                 self.busy = false;
@@ -268,7 +320,7 @@ impl App {
                         self.devices[k] = v.clone()
                     }
                 }
-                if let Some(key) = self.pending.take() {
+                if let Some(key) = self.pending.pop_front() {
                     self.device(&key)
                 }
             }
@@ -344,6 +396,9 @@ impl App {
     }
     fn deadlines(&self) -> Vec<Instant> {
         let mut out = vec![self.next_clock];
+        if let Some(t) = self.save_after {
+            out.push(t)
+        }
         if let Some(t) = self.check {
             out.push(t)
         }
@@ -381,6 +436,9 @@ impl App {
         }
     }
     pub fn tick(&mut self, now: Instant) {
+        if self.save_after.is_some_and(|v| now >= v) {
+            self.flush_preferences()
+        }
         if now >= self.next_clock {
             let step = if self.cfg.on("showSeconds") || self.panel == "media" {
                 1000

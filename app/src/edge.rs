@@ -16,6 +16,7 @@ use windows::{
 };
 
 const SITE: &str = "https://lumadock.local/index.html";
+#[derive(Clone)]
 pub(super) struct Engine {
     env: ICoreWebView2Environment3,
     compositor: IDCompositionDevice,
@@ -57,6 +58,46 @@ impl Engine {
             }),
         )?;
         let composition = rx.recv()?.ok_or("无法建立透明合成视图")?;
+        self.attach(hwnd, name, composition)
+    }
+    // Create the two interactive panels on the STA without running a nested wait loop.
+    pub(super) unsafe fn prepare(
+        &self,
+        hwnd: HWND,
+        name: &'static str,
+        slot: std::rc::Weak<RefCell<Option<Rc<View>>>>,
+    ) -> Result<()> {
+        let engine = self.clone();
+        let callback = CompositionCreated::create(Box::new(move |hr, controller| {
+            let Some(slot) = slot.upgrade() else {
+                return Ok(());
+            };
+            let finish = || -> Result<Rc<View>> {
+                hr?;
+                let controller = controller.ok_or("WebView2 面板创建失败")?;
+                engine.attach(hwnd, name, controller)
+            };
+            match finish() {
+                Ok(view) => {
+                    slot.replace(Some(view));
+                    send(Input::PanelReady);
+                }
+                Err(e) => send(Input::WebWarning(format!("{name} 初始化失败  {e}"))),
+            }
+            PostMessageW(hwnd, WAKE, 0, 0);
+            Ok(())
+        }));
+        self.env
+            .CreateCoreWebView2CompositionController(Handle(hwnd), &callback)?;
+        Ok(())
+    }
+    unsafe fn attach(
+        &self,
+        hwnd: HWND,
+        name: &'static str,
+        composition: ICoreWebView2CompositionController,
+    ) -> Result<Rc<View>> {
+        let parent = Handle(hwnd);
         let controller: ICoreWebView2Controller = composition.cast()?;
         let target = self.compositor.CreateTargetForHwnd(parent, true)?;
         let root = self.compositor.CreateVisual()?;
@@ -170,6 +211,7 @@ impl Engine {
             _target: target,
             _root: root,
             inside: std::cell::Cell::new(false),
+            active: std::cell::Cell::new(0),
             drop_registered: std::cell::Cell::new(false),
         });
         view.resize()?;
@@ -198,6 +240,7 @@ pub(super) struct View {
     _target: IDCompositionTarget,
     _root: IDCompositionVisual,
     inside: std::cell::Cell<bool>,
+    pub(super) active: std::cell::Cell<u64>,
     drop_registered: std::cell::Cell<bool>,
 }
 thread_local! {static VIEWS:RefCell<HashMap<usize,std::rc::Weak<View>>>=RefCell::new(HashMap::new());}
@@ -216,10 +259,17 @@ impl View {
         Ok(())
     }
     pub(super) fn deliver(&self, payload: &str) {
-        let js = HSTRING::from(format!("window.lumaReceive?.({payload})"));
         unsafe {
-            let _ = self.browser.ExecuteScript(&js, None);
+            let _ = self.browser.PostWebMessageAsJson(&HSTRING::from(payload));
         }
+    }
+    pub(super) unsafe fn set_panel_visible(&self, epoch: u64) -> Result<()> {
+        self.active.set(epoch);
+        self.controller.SetIsVisible(epoch != 0)?;
+        if epoch == 0 {
+            self.inside.set(false);
+        }
+        Ok(())
     }
     unsafe fn mouse(&self, kind: Kind, msg: u32, wp: usize, lp: isize) {
         let mut pt = POINT {
@@ -279,7 +329,12 @@ pub(super) unsafe fn route(hwnd: HWND, kind: Kind, m: u32, p: WPARAM, l: LPARAM)
         WM_MOVE => {
             let _ = view.controller.NotifyParentWindowPositionChanged();
         }
-        WM_ACTIVATE if view.name == "quick" && p & 0xffff == 0 => send(Input::Blur),
+        WM_ACTIVATE if view.name == "quick" && p & 0xffff == 0 => {
+            let epoch = view.active.get();
+            if epoch != 0 && IsChild(hwnd, l as HWND) == 0 {
+                send(Input::QuickBlur(epoch))
+            }
+        }
         WM_KILLFOCUS => return None,
         WM_SETFOCUS if kind == Kind::Panel => {
             let _ = view

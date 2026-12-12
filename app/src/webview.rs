@@ -1,6 +1,8 @@
 use crate::*;
 use base64::Engine;
-use std::{cell::RefCell, sync::OnceLock};
+#[cfg(not(windows))]
+use std::cell::RefCell;
+use std::sync::OnceLock;
 include!(concat!(env!("OUT_DIR"), "/renderer.rs"));
 static ASSET_ROOT: OnceLock<PathBuf> = OnceLock::new();
 
@@ -58,9 +60,11 @@ pub fn png_url(bgra: &[u8], size: u32) -> String {
     )
 }
 
+#[cfg(not(windows))]
 thread_local! {
  static ICONS:RefCell<HashMap<String,String>>=RefCell::new(HashMap::new());
 }
+#[cfg(not(windows))]
 pub fn icon_url(path: &str) -> String {
     ICONS.with(|set| {
         let mut icons = set.borrow_mut();
@@ -85,9 +89,62 @@ struct Request {
     #[serde(default)]
     arg: Value,
 }
+// Compare only metadata on normal updates. Icons are delivered once per path
+// and refreshed when the asynchronous Windows loader publishes a batch.
+#[derive(Default)]
+struct DockIcons {
+    stamp: (u32, u64),
+    sent: HashMap<String, String>,
+}
+impl DockIcons {
+    fn updates(
+        &mut self,
+        items: &Value,
+        stamp: (u32, u64),
+        load: impl Fn(&str, u32) -> String,
+    ) -> HashMap<String, String> {
+        let mut updates = HashMap::new();
+        let refresh = self.stamp != stamp;
+        self.stamp = stamp;
+        let paths = items
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|i| i["path"].as_str())
+            .collect::<std::collections::HashSet<_>>();
+        self.sent.retain(|path, _| paths.contains(path.as_str()));
+        for path in paths {
+            if !refresh && self.sent.contains_key(path) {
+                continue;
+            }
+            let icon = load(path, stamp.0);
+            if let Some(previous) = self.sent.get(path) {
+                if icon.is_empty() || *previous == icon {
+                    continue;
+                }
+            }
+            self.sent.insert(path.to_owned(), icon.clone());
+            if !icon.is_empty() {
+                updates.insert(path.to_owned(), icon);
+            }
+        }
+        updates
+    }
+}
+
+#[derive(Serialize)]
+struct StateMessage<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    data: &'a Value,
+    #[serde(skip_serializing_if = "HashMap::is_empty")]
+    icons: HashMap<String, String>,
+}
+
 #[derive(Default)]
 pub struct Bridge {
     serial: u64,
+    icons: DockIcons,
     pending: HashMap<u64, (String, u64)>,
     last: HashMap<String, Value>,
     active: Vec<&'static str>,
@@ -108,13 +165,25 @@ impl Bridge {
         view: String,
         message: &str,
     ) -> Result<bool> {
-        if !self.active.contains(&view.as_str()) {
+        let req: Request = serde_json::from_str(message)?;
+        let active = self.active.contains(&view.as_str());
+        // Hidden WebView2 controllers can finish their first navigation before
+        // the user clicks a button. Only allow their startup handshake.
+        if !active
+            && !(matches!(view.as_str(), "quick" | "settings")
+                && matches!(req.cmd.as_str(), "ready" | "graphics"))
+        {
             return Ok(false);
         }
-        let req: Request = serde_json::from_str(message)?;
         let started = view == "dock" && req.cmd == "dock-started";
         if req.cmd == "ready" {
             self.last.remove(&view);
+            if view == "dock" {
+                self.icons = DockIcons::default()
+            }
+            if !active {
+                self.send_state(host, &view, app);
+            }
         }
         self.serial += 1;
         let key = self.serial;
@@ -129,6 +198,40 @@ impl Bridge {
         }
         Ok(started)
     }
+    fn send_state(&mut self, host: &platform::Host, name: &str, app: &App) {
+        let state = app.web_state(name);
+        let changed = self.last.get(name) != Some(&state);
+        let icons = if name == "dock" {
+            #[cfg(windows)]
+            let stamp = (app.icon_pixels(), crate::icon_cache::generation());
+            #[cfg(not(windows))]
+            let stamp = (96, 0);
+            if !changed && self.icons.stamp == stamp {
+                return;
+            }
+            self.icons.updates(&state["items"], stamp, |path, _size| {
+                #[cfg(windows)]
+                {
+                    crate::icon_cache::url(path, _size)
+                }
+                #[cfg(not(windows))]
+                {
+                    icon_url(path)
+                }
+            })
+        } else {
+            HashMap::new()
+        };
+        if changed || !icons.is_empty() {
+            let msg = StateMessage {
+                kind: "state",
+                data: &state,
+                icons,
+            };
+            host.web_send(name, &serde_json::to_string(&msg).unwrap());
+            self.last.insert(name.to_owned(), state);
+        }
+    }
     pub fn publish(&mut self, app: &App, host: &platform::Host, scenes: &[Scene]) {
         let mut active = vec![];
         for s in scenes {
@@ -140,18 +243,24 @@ impl Bridge {
                 Kind::Preview => continue,
             };
             active.push(name);
-            let mut state = app.web_state(name);
-            if name == "dock" {
-                state["geo"] = app.web_geometry();
-            }
-            if self.last.get(name) != Some(&state) {
-                host.web_send(name, &json!({"type":"state","data":state}).to_string());
-                self.last.insert(name.to_owned(), state);
-            }
+            self.send_state(host, name, app);
+        }
+        if self.active.contains(&"quick") && !active.contains(&"quick") {
+            self.send_state(host, "quick", app);
         }
         self.last.retain(|name, _| active.contains(&name.as_str()));
-        self.pending
-            .retain(|_, (name, _)| active.contains(&name.as_str()));
+        self.pending.retain(|_, (name, seq)| {
+            if active.contains(&name.as_str()) {
+                return true;
+            }
+            if name == "quick" {
+                host.web_send(
+                    name,
+                    &json!({"type":"reply","seq":seq,"data":null}).to_string(),
+                );
+            }
+            false
+        });
         self.active = active
     }
 }
@@ -192,5 +301,36 @@ mod tests {
         let mut pixel = [0; 4];
         reader.next_frame(&mut pixel).unwrap();
         assert_eq!(pixel, [255, 0, 0, 128]);
+    }
+    #[test]
+    fn sends_only_new_or_changed_icons() {
+        let mut cache = DockIcons::default();
+        let items = json!([{"path":"a"},{"path":"b"}]);
+        let icons = cache.updates(&items, (96, 0), |path, _| {
+            if path == "a" {
+                "a-96".into()
+            } else {
+                String::new()
+            }
+        });
+        assert_eq!(icons.len(), 1);
+        assert_eq!(icons["a"], "a-96");
+        let reordered = json!([{"path":"b"},{"path":"a","wins":[{"title":"new"}]}]);
+        assert!(cache
+            .updates(&reordered, (96, 0), |_, _| panic!(
+                "cached icons must not be loaded"
+            ))
+            .is_empty());
+        let batch = cache.updates(&reordered, (96, 1), |path, size| format!("{path}-{size}"));
+        assert_eq!(batch.len(), 1);
+        assert_eq!(batch["b"], "b-96");
+        assert_eq!(
+            cache
+                .updates(&items, (128, 1), |path, size| format!("{path}-{size}"))
+                .len(),
+            2
+        );
+        cache.updates(&json!([]), (128, 1), |_, _| unreachable!());
+        assert!(cache.sent.is_empty());
     }
 }

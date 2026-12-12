@@ -25,10 +25,14 @@ const TRAY: u32 = WM_APP + 2;
 const SHOW: u32 = WM_APP + 3;
 const BAR: u32 = WM_APP + 4;
 const FINISH_DOCK_TRANSITION: usize = 0x4c44;
+const WINDOW_BATCH: usize = 0x4c45;
+const DISPLAY_BATCH: usize = 0x4c46;
 static ROOT: AtomicUsize = AtomicUsize::new(0);
 thread_local! {
  static NEXT_CLIP:std::cell::Cell<Option<RECT>>=const{std::cell::Cell::new(None)};
     static CHANGED:RefCell<std::collections::HashSet<usize>>=RefCell::new(Default::default());
+    static WINDOW_PENDING:std::cell::Cell<bool>=const{std::cell::Cell::new(false)};
+    static BAR_DIRTY:std::cell::Cell<bool>=const{std::cell::Cell::new(false)};
  static EVENTS:RefCell<VecDeque<Input>>=const{RefCell::new(VecDeque::new())};
  static KINDS:RefCell<HashMap<usize,Kind>>=RefCell::new(HashMap::new());
 }
@@ -89,8 +93,20 @@ unsafe extern "system" fn proc(w: HWND, m: u32, p: WPARAM, l: LPARAM) -> LRESULT
             NIN_BALLOONUSERCLICK => send(Input::Action("updates".into())),
             _ => {}
         },
-        BAR if p as u32 == ABN_POSCHANGED => send(Input::Displays),
-        WM_DISPLAYCHANGE | WM_DPICHANGED => send(Input::Displays),
+        BAR if p as u32 == ABN_POSCHANGED => schedule_displays(),
+        WM_DISPLAYCHANGE | WM_DPICHANGED => schedule_displays(),
+        WM_SETTINGCHANGE if p == SPI_SETWORKAREA as usize => schedule_displays(),
+        WM_TIMER if p == WINDOW_BATCH => {
+            KillTimer(w, p);
+            WINDOW_PENDING.with(|v| v.set(false));
+            send(Input::Windows)
+        }
+        WM_TIMER if p == DISPLAY_BATCH => {
+            KillTimer(w, p);
+            BAR_DIRTY.with(|v| v.set(true));
+            send(Input::Displays);
+            send(Input::Windows);
+        }
         WM_POWERBROADCAST | WM_DEVICECHANGE => send(Input::Devices),
         WM_KILLFOCUS if kind == Some(Kind::Panel) => send(Input::Blur),
         WM_KEYDOWN => {
@@ -186,6 +202,13 @@ unsafe extern "system" fn proc(w: HWND, m: u32, p: WPARAM, l: LPARAM) -> LRESULT
     }
     0
 }
+unsafe fn schedule_displays() {
+    let main = ROOT.load(Ordering::Relaxed) as HWND;
+    if !main.is_null() {
+        SetTimer(main, DISPLAY_BATCH, 150, None);
+    }
+}
+
 unsafe extern "system" fn event(
     _: HWINEVENTHOOK,
     what: u32,
@@ -201,21 +224,117 @@ unsafe extern "system" fn event(
     {
         return;
     }
-    if what == EVENT_OBJECT_LOCATIONCHANGE && w != GetForegroundWindow() {
-        return;
-    }
-    CHANGED.with(|v| v.borrow_mut().insert(w as usize));
-    EVENTS.with(|v| {
-        let mut a = v.borrow_mut();
-        if !matches!(a.back(), Some(Input::Windows)) {
-            a.push_back(Input::Windows)
+    // Moving the foreground window changes overlap, not its title, icon or process.
+    if what == EVENT_OBJECT_LOCATIONCHANGE {
+        if w != GetForegroundWindow() {
+            return;
         }
-    });
+    } else {
+        CHANGED.with(|v| v.borrow_mut().insert(w as usize));
+    }
+    // Start once per burst. Restarting on every event would starve live window drags.
+    if !WINDOW_PENDING.with(|v| v.replace(true)) {
+        let main = ROOT.load(Ordering::Relaxed) as HWND;
+        if SetTimer(main, WINDOW_BATCH, 16, None) == 0 {
+            WINDOW_PENDING.with(|v| v.set(false));
+            send(Input::Windows);
+        }
+    }
+}
+unsafe fn shell_window(w: HWND) -> bool {
+    let mut name = [0u16; 64];
+    let len = GetClassNameW(w, name.as_mut_ptr(), name.len() as i32);
+    matches!(
+        String::from_utf16_lossy(&name[..len as usize]).as_str(),
+        "Shell_TrayWnd"
+            | "Shell_SecondaryTrayWnd"
+            | "WorkerW"
+            | "Progman"
+            | "TaskListThumbnailWnd"
+            | "MultitaskingViewFrame"
+            | "NotifyIconOverflowWindow"
+            | "#32768"
+    )
+}
+fn touches_bar(frame: RECT, mon: &Monitor) -> bool {
+    let r = mon.rect;
+    frame.right > r.x.round() as i32
+        && frame.left < (r.x + r.w).round() as i32
+        && frame.bottom > r.y.round() as i32
+        && frame.top < (r.y + 39. * mon.scale).round() as i32 - 1
+}
+#[test]
+fn top_bar_hit_uses_physical_bounds_on_the_selected_monitor() {
+    let mon = Monitor {
+        id: "left".into(),
+        rect: rect(-1920., 80., 1920., 1080.),
+        scale: 1.5,
+    };
+    let mut frame = RECT {
+        left: -940,
+        top: 125,
+        right: -10,
+        bottom: 600,
+    };
+    assert!(touches_bar(frame, &mon));
+    frame.top = 139; // 80 + round(39 * 1.5), below the reserved strip.
+    assert!(!touches_bar(frame, &mon));
+    frame.top = 80;
+    frame.left = 0;
+    frame.right = 1280;
+    assert!(!touches_bar(frame, &mon));
+}
+pub fn foreground_coverage(mon: &Monitor) -> Option<(bool, bool)> {
+    unsafe {
+        let w = GetForegroundWindow();
+        if w.is_null() || IsIconic(w) != 0 || IsWindowVisible(w) == 0 || shell_window(w) {
+            return Some((false, false));
+        }
+        let mut pid = 0;
+        GetWindowThreadProcessId(w, &mut pid);
+        if pid == GetCurrentProcessId() {
+            return None;
+        }
+        // GetWindowRect includes invisible resize margins on maximized windows.
+        let mut frame = RECT::default();
+        if DwmGetWindowAttribute(
+            w,
+            DWMWA_EXTENDED_FRAME_BOUNDS as u32,
+            (&mut frame as *mut RECT).cast(),
+            size_of::<RECT>() as u32,
+        ) < 0
+            && GetWindowRect(w, &mut frame) == 0
+        {
+            return Some((false, false));
+        }
+        if !touches_bar(frame, mon) {
+            return Some((false, false));
+        }
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        let screen = MonitorFromPoint(
+            POINT {
+                x: (mon.rect.x + mon.rect.w * 0.5) as i32,
+                y: (mon.rect.y + mon.rect.h * 0.5) as i32,
+            },
+            MONITOR_DEFAULTTONEAREST,
+        );
+        let full = GetMonitorInfoW(screen, &mut info) != 0
+            && frame.left <= info.rcMonitor.left
+            && frame.right >= info.rcMonitor.right
+            && frame.top <= info.rcMonitor.top
+            && frame.bottom >= info.rcMonitor.bottom
+            && GetWindowLongW(w, GWL_STYLE) as u32 & WS_CAPTION != WS_CAPTION;
+        Some((full, !full))
+    }
 }
 unsafe extern "system" fn enumerate(w: HWND, p: LPARAM) -> i32 {
     if IsWindowVisible(w) == 0
         || GetWindowLongW(w, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW != 0
         || !GetWindow(w, GW_OWNER).is_null()
+        || shell_window(w)
     {
         return 1;
     }
@@ -250,27 +369,12 @@ unsafe extern "system" fn enumerate(w: HWND, p: LPARAM) -> i32 {
     if ok == 0 {
         return 1;
     }
-    let mut rc = RECT::default();
-    GetWindowRect(w, &mut rc);
-    let mut info = MONITORINFO {
-        cbSize: size_of::<MONITORINFO>() as u32,
-        ..Default::default()
-    };
-    GetMonitorInfoW(MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST), &mut info);
-    let m = info.rcMonitor;
-    let full = IsIconic(w) == 0
-        && rc.left <= m.left
-        && rc.right >= m.right
-        && rc.top <= m.top
-        && rc.bottom >= m.bottom
-        && GetWindowLongW(w, GWL_STYLE) as u32 & WS_CAPTION == 0;
     (*(p as *mut Vec<Window>)).push(Window {
         id: w as usize as u64,
         title: String::from_utf16_lossy(&title[..n as usize]),
         path: String::from_utf16_lossy(&path[..count as usize]),
         active: GetForegroundWindow() == w,
-        full,
-        overlap: rc.top < m.top + 39 && IsZoomed(w) == 0,
+        ..Window::default()
     });
     1
 }
@@ -299,7 +403,6 @@ unsafe extern "system" fn monitor(m: HMONITOR, _: HDC, _: *mut RECT, p: LPARAM) 
     let mut dx = 96;
     let mut dy = 96;
     GetDpiForMonitor(m, MDT_EFFECTIVE_DPI, &mut dx, &mut dy);
-    let r = info.monitorInfo.rcMonitor;
     let work = info.monitorInfo.rcWork;
     let id = String::from_utf16_lossy(&info.szDevice)
         .trim_end_matches('\0')
@@ -310,9 +413,9 @@ unsafe extern "system" fn monitor(m: HMONITOR, _: HDC, _: *mut RECT, p: LPARAM) 
         scale: dx as f32 / 96.,
         rect: rect(
             work.left as f32,
-            r.top as f32,
+            work.top as f32,
             (work.right - work.left) as f32,
-            (work.bottom - r.top) as f32,
+            (work.bottom - work.top) as f32,
         ),
     };
     if info.monitorInfo.dwFlags & 1 != 0 {
@@ -360,7 +463,10 @@ impl Drop for Bitmap {
         }
     }
 }
-pub fn icon(path: &str, size: u32) -> Option<Vec<u8>> {
+#[path = "win_icon.rs"]
+mod win_icon;
+pub use win_icon::icon;
+fn small_icon(path: &str, size: u32) -> Option<Vec<u8>> {
     unsafe {
         let mut info = SHFILEINFOW::default();
         if SHGetFileInfoW(
@@ -392,7 +498,60 @@ pub fn icon(path: &str, size: u32) -> Option<Vec<u8>> {
         Some(std::slice::from_raw_parts(b.data, (size * size * 4) as usize).to_vec())
     }
 }
+unsafe fn create_surface(kind: Kind, name: &str, r: Rect, scale: f32) -> Result<HWND> {
+    let settings = name == "settings";
+    let popup = kind == Kind::Panel;
+    let ex = WS_EX_NOREDIRECTIONBITMAP
+        | if settings {
+            WS_EX_APPWINDOW
+        } else {
+            WS_EX_TOOLWINDOW | WS_EX_TOPMOST | if popup { 0 } else { WS_EX_NOACTIVATE }
+        };
+    let style = if settings {
+        WS_OVERLAPPEDWINDOW
+    } else {
+        WS_POPUP
+    };
+    let mut bounds = RECT {
+        left: r.x.round() as i32,
+        top: r.y.round() as i32,
+        right: (r.x + r.w).round() as i32,
+        bottom: (r.y + r.h).round() as i32,
+    };
+    if settings {
+        AdjustWindowRectExForDpi(&mut bounds, style, 0, ex, (scale * 96.).round() as u32);
+    }
+    let title = if settings {
+        "Luma Dock · 设置"
+    } else {
+        "Luma Dock"
+    };
+    let hwnd = CreateWindowExW(
+        ex,
+        class().as_ptr(),
+        wide(title).as_ptr(),
+        style,
+        bounds.left,
+        bounds.top,
+        bounds.right - bounds.left,
+        bounds.bottom - bounds.top,
+        null_mut(),
+        null_mut(),
+        GetModuleHandleW(null()),
+        null(),
+    );
+    if hwnd.is_null() {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    KINDS.with(|m| m.borrow_mut().insert(hwnd as usize, kind));
+    Ok(hwnd)
+}
+
+#[path = "panels.rs"]
+mod panels;
 pub struct Host {
+    panels: panels::Panels,
+
     main: HWND,
     engine: edge::Engine,
     views: HashMap<Kind, std::rc::Rc<edge::View>>,
@@ -401,6 +560,8 @@ pub struct Host {
     clients: Option<Vec<Window>>,
     thumb: Option<isize>,
     bar: bool,
+    bar_monitor: Option<String>,
+    bar_position: Option<Rect>,
     shortcut: String,
 }
 unsafe fn data(hwnd: HWND) -> NOTIFYICONDATAW {
@@ -480,11 +641,14 @@ impl Host {
                 main,
                 engine: edge::Engine::new()?,
                 views: HashMap::new(),
+                panels: Default::default(),
                 windows: HashMap::new(),
                 hooks,
                 clients: None,
                 thumb: None,
                 bar: false,
+                bar_monitor: None,
+                bar_position: None,
                 shortcut: String::new(),
             })
         }
@@ -504,6 +668,23 @@ impl Host {
                 &mut out as *mut Vec<Monitor> as isize,
             );
         }
+        // rcWork excludes our own reservation. Add just that strip back to obtain
+        // a common origin for the visible bar, quick panel and the CSS viewport.
+        if let Some(r) = self.bar_position {
+            if let Some(m) = out
+                .iter_mut()
+                .find(|m| Some(&m.id) == self.bar_monitor.as_ref())
+            {
+                let bottom = m.rect.y + m.rect.h;
+                if r.y < bottom
+                    && r.y + r.h >= m.rect.y - 1.
+                    && r.x < m.rect.x + m.rect.w
+                    && r.x + r.w > m.rect.x
+                {
+                    m.rect = rect(r.x, r.y, r.w, bottom - r.y);
+                }
+            }
+        }
         out
     }
     pub fn windows(&mut self) -> Vec<Window> {
@@ -515,9 +696,10 @@ impl Host {
             initial
         });
         let active = unsafe { GetForegroundWindow() } as usize;
-        CHANGED.with(|changed| {
+        let changed = CHANGED.with(|ids| std::mem::take(&mut *ids.borrow_mut()));
+        if !changed.is_empty() {
             let mut next = Vec::<Window>::with_capacity(1);
-            for id in changed.borrow_mut().drain() {
+            for id in changed {
                 unsafe {
                     enumerate(id as HWND, &mut next as *mut Vec<Window> as isize);
                 }
@@ -531,13 +713,13 @@ impl Host {
                     _ => {}
                 }
             }
-        });
+        }
         for w in all.iter_mut() {
             w.active = w.id == active as u64
         }
         all.clone()
     }
-    unsafe fn appbar(&mut self, r: Option<Rect>) {
+    unsafe fn appbar(&mut self, monitor: Option<&Monitor>) {
         let mut d = APPBARDATA {
             cbSize: size_of::<APPBARDATA>() as u32,
             hWnd: self.main,
@@ -545,23 +727,78 @@ impl Host {
             uEdge: ABE_TOP,
             ..Default::default()
         };
-        if let Some(r) = r {
-            if !self.bar {
-                self.bar = SHAppBarMessage(ABM_NEW, &mut d) != 0;
+        let next = monitor.map(|m| m.id.as_str());
+        let moved = self.bar_monitor.as_deref() != next;
+        let changed = BAR_DIRTY.with(|v| v.replace(false));
+        if !moved && !changed {
+            return;
+        }
+        if moved {
+            if self.bar {
+                SHAppBarMessage(ABM_REMOVE, &mut d);
             }
-            let make = |top: i32| RECT {
-                left: r.x as i32,
-                right: (r.x + r.w) as i32,
-                top,
-                bottom: top + r.h as i32,
-            };
-            d.rc = make(r.y as i32);
-            SHAppBarMessage(ABM_QUERYPOS, &mut d);
-            d.rc = make(d.rc.top);
-            SHAppBarMessage(ABM_SETPOS, &mut d);
-        } else if self.bar {
-            SHAppBarMessage(ABM_REMOVE, &mut d);
-            self.bar = false
+            self.bar = false;
+            self.bar_position = None;
+            self.bar_monitor = next.map(str::to_owned);
+            send(Input::Displays);
+            send(Input::Windows);
+        }
+        let Some(mon) = monitor else { return };
+        if !self.bar {
+            self.bar = SHAppBarMessage(ABM_NEW, &mut d) != 0;
+            if !self.bar {
+                return;
+            }
+        }
+        let r = mon.rect;
+        let screen = MonitorFromPoint(
+            POINT {
+                x: (r.x + r.w * 0.5) as i32,
+                y: (r.y + r.h * 0.5) as i32,
+            },
+            MONITOR_DEFAULTTONEAREST,
+        );
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if GetMonitorInfoW(screen, &mut info) == 0 {
+            return;
+        }
+        d.rc = info.rcMonitor;
+        SHAppBarMessage(ABM_QUERYPOS, &mut d);
+        d.rc.bottom = d.rc.top + (39. * mon.scale).round() as i32;
+        let physical = |b: RECT| {
+            rect(
+                b.left as f32,
+                b.top as f32,
+                (b.right - b.left) as f32,
+                (b.bottom - b.top) as f32,
+            )
+        };
+        // ABM_SETPOS itself causes ABN_POSCHANGED. Do not re-issue it unchanged.
+        if self.bar_position == Some(physical(d.rc)) {
+            return;
+        }
+        if SHAppBarMessage(ABM_SETPOS, &mut d) == 0 {
+            return;
+        }
+        let granted = physical(d.rc);
+        if self.bar_position != Some(granted) {
+            self.bar_position = Some(granted);
+            SetWindowPos(
+                self.main,
+                null_mut(),
+                d.rc.left,
+                d.rc.top,
+                granted.w as i32,
+                granted.h as i32,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+            if !moved {
+                send(Input::Displays);
+                send(Input::Windows);
+            }
         }
     }
     pub fn present(
@@ -584,25 +821,9 @@ impl Host {
                 }
                 self.shortcut = short.into();
             }
-            if app.cfg.on("top") {
-                let mon = app.monitor();
-                let rc = mon.rect;
-                if saved
-                    .get(&Kind::Bar)
-                    .is_none_or(|s| s.area.x != rc.x || s.area.w != rc.w)
-                {
-                    self.appbar(Some(rect(rc.x, rc.y, rc.w, 39. * mon.scale)))
-                }
-            } else {
-                self.appbar(None)
-            }
+            self.appbar(app.cfg.on("top").then(|| app.monitor()));
             self.windows.retain(|kind, hwnd| {
-                let retain = frames.iter().any(|s| s.kind == *kind)
-                    && (*kind != Kind::Panel
-                        || self
-                            .views
-                            .get(kind)
-                            .is_some_and(|v| (v.name == "settings") == (app.panel == "settings")));
+                let retain = frames.iter().any(|s| s.kind == *kind);
                 if !retain {
                     KINDS.with(|m| m.borrow_mut().remove(&(*hwnd as usize)));
                     self.views.remove(kind);
@@ -611,7 +832,7 @@ impl Host {
                 }
                 retain
             });
-            for frame in frames {
+            for frame in frames.iter().filter(|f| f.kind != Kind::Panel) {
                 if saved.get(&frame.kind) == Some(frame) {
                     continue;
                 }
@@ -627,57 +848,7 @@ impl Host {
                 let popup = frame.kind == Kind::Panel;
                 let fresh = !self.windows.contains_key(&frame.kind);
                 let hwnd = if fresh {
-                    let ex = WS_EX_NOREDIRECTIONBITMAP
-                        | if settings {
-                            WS_EX_APPWINDOW
-                        } else {
-                            WS_EX_TOOLWINDOW
-                                | WS_EX_TOPMOST
-                                | if popup { 0 } else { WS_EX_NOACTIVATE }
-                        };
-                    let style = if settings {
-                        WS_OVERLAPPEDWINDOW
-                    } else {
-                        WS_POPUP
-                    };
-                    let mut bounds = RECT {
-                        left: r.x.round() as i32,
-                        top: r.y.round() as i32,
-                        right: (r.x + r.w).round() as i32,
-                        bottom: (r.y + r.h).round() as i32,
-                    };
-                    if settings {
-                        AdjustWindowRectExForDpi(
-                            &mut bounds,
-                            style,
-                            0,
-                            ex,
-                            (frame.scale * 96.).round() as u32,
-                        );
-                    }
-                    let title = if settings {
-                        "Luma Dock · 设置"
-                    } else {
-                        "Luma Dock"
-                    };
-                    let hwnd = CreateWindowExW(
-                        ex,
-                        class().as_ptr(),
-                        wide(title).as_ptr(),
-                        style,
-                        bounds.left,
-                        bounds.top,
-                        bounds.right - bounds.left,
-                        bounds.bottom - bounds.top,
-                        null_mut(),
-                        null_mut(),
-                        GetModuleHandleW(null()),
-                        null(),
-                    );
-                    if hwnd.is_null() {
-                        return Err(std::io::Error::last_os_error().into());
-                    }
-                    KINDS.with(|m| m.borrow_mut().insert(hwnd as usize, frame.kind));
+                    let hwnd = create_surface(frame.kind, name, r, frame.scale)?;
                     self.windows.insert(frame.kind, hwnd);
                     self.views
                         .insert(frame.kind, self.engine.create(hwnd, name)?);
@@ -737,10 +908,25 @@ impl Host {
                 }
                 saved.insert(frame.kind, frame.clone());
             }
+            self.panels.present(
+                frames.iter().find(|f| f.kind == Kind::Panel),
+                app,
+                &self.engine,
+            )?;
             Ok(())
         }
     }
+    pub fn panel_loaded(&mut self, name: &str) -> Result<()> {
+        self.panels.loaded(name)
+    }
+    pub fn quick_blurred(&self, epoch: u64) -> bool {
+        self.panels.blurred(epoch)
+    }
     pub fn web_send(&self, view: &str, json: &str) {
+        if matches!(view, "quick" | "settings") {
+            self.panels.deliver(view, json);
+            return;
+        }
         if let Some(edge) = self.views.values().find(|v| v.name == view) {
             edge.deliver(json)
         }
@@ -865,6 +1051,7 @@ impl Host {
     pub fn close(&mut self) {
         unsafe {
             self.appbar(None);
+            self.panels.close();
             self.views.clear();
             if let Some(t) = self.thumb.take() {
                 DwmUnregisterThumbnail(t);
