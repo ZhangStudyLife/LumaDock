@@ -1,5 +1,5 @@
 param(
-  [Parameter(Mandatory)][ValidateSet('reference','fidelity','webview','d3d')][string]$Kind,
+  [Parameter(Mandatory)][ValidateSet('reference','fidelity','webview','d3d','native7')][string]$Kind,
   [Parameter(Mandatory)][string]$Archive,
   [Parameter(Mandatory)][string]$Digest,
   [Parameter(Mandatory)][string]$Revision,
@@ -11,6 +11,7 @@ param(
   [string]$ReferenceDigest
 )
 $ErrorActionPreference='Stop'
+$originalProfile=Join-Path $env:APPDATA 'Luma Dock\dock.json'
 $root=Join-Path $env:TEMP ('LumaTrial-'+[guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $root,$Result |Out-Null
 $env:TEMP=$root
@@ -18,6 +19,12 @@ $env:TMP=$root
 $env:APPDATA=Join-Path $root 'roaming'
 $env:LOCALAPPDATA=Join-Path $root 'local'
 New-Item -ItemType Directory -Path $env:APPDATA,$env:LOCALAPPDATA|Out-Null
+if($Kind -eq 'native7' -and (Test-Path -LiteralPath $originalProfile)){
+  $cfg=Get-Content -LiteralPath $originalProfile -Raw|ConvertFrom-Json
+  $cfg.prefs.PSObject.Properties.Remove('weatherCity')
+  New-Item -ItemType Directory -Path "$env:APPDATA\Luma Dock"|Out-Null
+  @{prefs=$cfg.prefs;pins=$cfg.pins}|ConvertTo-Json -Depth 12|Set-Content "$env:APPDATA\Luma Dock\dock.json" -Encoding utf8NoBOM
+}
 function Get-VerifiedArchive($file,$expected,$target) {
   Copy-Item -LiteralPath $file -Destination $target
   if ((Get-FileHash -LiteralPath $target).Hash -ne $expected){throw "Digest mismatch for $file"}
@@ -86,6 +93,13 @@ try {
 }finally{
   if(!$process.HasExited){$process.Kill($true);$process.WaitForExit()}
   $rows|ConvertTo-Json -Depth 8 -Compress | Set-Content "$Result\raw.json" -Encoding utf8NoBOM
+  if($Kind -eq 'native7'){
+    $profile=Join-Path $root ('luma-audit-'+$process.Id)
+    $cfg=Join-Path $env:APPDATA 'Luma Dock\dock.json'
+    if(Test-Path -LiteralPath $cfg){Remove-Item -LiteralPath $cfg}
+    Get-ChildItem -LiteralPath $profile -File -Filter '*.bgra' |Copy-Item -Destination $Result
+    if(Test-Path -LiteralPath "$profile\error.txt"){Get-Content "$profile\error.txt"}
+  }
   if($profile){
     foreach($file in 'latency.json','fixture-0.png','fixture-50.png','fixture-100.png','brightness.png','volume.png','controls.png','settings.png','brightness.json','volume.json','result.json','gpu.json','dock','finder','quick','settings','d3d.json'){
       if(Test-Path -LiteralPath "$profile\$file"){Copy-Item -LiteralPath "$profile\$file" -Destination $Result}

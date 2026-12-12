@@ -20,17 +20,13 @@ struct Reply {Service service;uint64_t generation;json data;};
 struct Request {std::string key,line;bool write=false;};
 // Channels use the same line-oriented helper contracts as the React host.
 // No raw Wi-Fi credentials ever appear in a command line or diagnostics.
-struct Channel{
-    Service type;
+struct DeviceBus{
     HWND receiver;
     HANDLE proc=nullptr,input=nullptr,output=nullptr;
     std::thread reader;
-    uint64_t generation=0,started=0,idle=0;
-    std::deque<Request> queue;
-    Request current;
-    bool busy=false;
-    Channel(Service t,HWND hwnd):type(t),receiver(hwnd){}
-    ~Channel(){close();}
+    uint64_t generation=0;
+    explicit DeviceBus(HWND hwnd):receiver(hwnd){}
+    ~DeviceBus(){close();}
     void close(){
         generation++;
         if(input)CloseHandle(input);
@@ -41,14 +37,11 @@ struct Channel{
         if(reader.joinable())reader.join();
         if(output)CloseHandle(output);
         input=output=proc=nullptr;
-        busy=false;
-        current={};queue.clear();
+
     }
     void start(const fs::path& root){
-        static const wchar_t* names[]={L"WindowHost",L"Displays",L"Audio",L"Controls",L"Wifi",L"Controls"};
-        auto file=root/L"native"/(std::wstring(names[int(type)])+L".exe");
+        auto file=root/L"native"/L"DeviceHub.exe";
         auto line=L"\""+file.wstring()+L"\"";
-        if(type==Service::display||type==Service::volume)line+=L" --watch";
         SECURITY_ATTRIBUTES attr{sizeof(attr),nullptr,TRUE};
         HANDLE inRead=nullptr,outWrite=nullptr;
         if(!CreatePipe(&inRead,&input,&attr,32768))throw std::runtime_error("input pipe");
@@ -62,8 +55,8 @@ struct Channel{
         if(!ok){close();throw std::runtime_error("device helper could not start");}
         CloseHandle(pi.hThread);proc=pi.hProcess;
         auto stamp=++generation;
-        reader=std::thread([stamp,pipe=output,hwnd=receiver,id=type]{
-            auto post=[&](json value){
+        reader=std::thread([stamp,pipe=output,hwnd=receiver]{
+            auto post=[&](Service id,json value){
                 auto data=new Reply{id,stamp,std::move(value)};
                 if(!PostMessageW(hwnd,deviceMessage,0,LPARAM(data)))delete data;
             };
@@ -72,22 +65,34 @@ struct Channel{
                 pending.append(buffer,n);
                 size_t end;
                 while((end=pending.find('\n'))!=pending.npos){
-                    auto obj=json::parse(pending.begin(),pending.begin()+end,nullptr,false);
+                    if(end<3||pending[1]!='\t'||pending[0]<'0'||pending[0]>'5'){pending.erase(0,end+1);continue;}
+                    auto lane=Service(pending[0]-'0');
+                    auto obj=json::parse(pending.begin()+2,pending.begin()+end,nullptr,false);
                     pending.erase(0,end+1);
-                    if(!obj.is_discarded())post(std::move(obj));
+                    if(!obj.is_discarded())post(lane,std::move(obj));
                 }
             }
-            post({{"event","disconnected"}});
+            post(Service::windows,{{"event","disconnected"}});
         });
     }
+};
+struct Channel{
+    Service type;
+    DeviceBus& bus;
+    uint64_t started=0,idle=0;
+    std::deque<Request> queue;
+    Request current;
+    bool busy=false;
+    Channel(Service t,DeviceBus& shared):type(t),bus(shared){}
+    void close(){busy=false;current={};queue.clear();}
     void pump(const fs::path& root){
         if(busy||queue.empty())return;
-        if(!proc)start(root);
+        if(!bus.proc)bus.start(root);
         current=std::move(queue.front());queue.pop_front();
-        std::string line=std::move(current.line);
+        std::string line=std::to_string(int(type))+"\t"+current.line;current.line.clear();
         line.push_back('\n');
         DWORD n=0;
-        bool ok=line.size()<16384&&WriteFile(input,line.data(),DWORD(line.size()),&n,nullptr)&&n==line.size();
+        bool ok=line.size()<16384&&WriteFile(bus.input,line.data(),DWORD(line.size()),&n,nullptr)&&n==line.size();
         SecureZeroMemory(line.data(),line.size());
         if(!ok){close();throw std::runtime_error("device pipe closed");}
         busy=true;started=GetTickCount64();

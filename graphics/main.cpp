@@ -49,6 +49,7 @@ struct App{
     View dock{Dock},bar{Bar},panel{Panel};
     std::unique_ptr<Resolver> resolver;
     std::map<std::string,Texture> bitmaps;
+    std::unique_ptr<DeviceBus> bus;
     std::map<Service,std::unique_ptr<Channel>> channels;
     std::vector<Tile> tiles;
     int hover=-1,clicked=-1,scroll=0,maxScroll=0,anchor=0;
@@ -133,7 +134,7 @@ struct App{
     }
     void request(Service id,std::string line,std::string key="",bool write=false){
         if(test&&write)return;
-        auto& c=channels[id];if(!c)c=std::make_unique<Channel>(id,dock.hwnd);
+        auto& c=channels[id];if(!c)c=std::make_unique<Channel>(id,*bus);
         if(key.empty())key=line;
         c->enqueue(base,{std::move(key),std::move(line),write});
     }
@@ -154,7 +155,7 @@ struct App{
         panel.hits.clear();bar.dirty=true;
         ShowWindow(panel.hwnd,SW_HIDE);
         panel.surface.reset();
-        channels.erase(Service::wireless);channels.erase(Service::audio);
+
     }
     void open(std::string next,int x){
         if(next==mode){closePanel();return;}
@@ -536,6 +537,12 @@ struct App{
         else{
             s.prepareInputs();
             s.begin(true);panelBody(true);s.end();
+            if(exportFrames&&panel.captureName=="brightness"){
+                auto ext="-"+std::to_string(s.width)+"x"+std::to_string(s.height)+".bgra";
+                s.capture(report/("background"+ext),s.back.Get());
+                s.capture(report/("foreground"+ext),s.front.Get());
+                s.capture(report/("pre"+ext));
+            }
             s.lenses(drawn);
         }
     }
@@ -673,7 +680,7 @@ struct App{
         }
     }
     void events(Reply& r){
-        auto& c=channels[r.service];if(!c||c->generation!=r.generation)return;
+        auto& c=channels[r.service];if(!c||bus->generation!=r.generation)return;
         auto evt=stringOf(r.data,"event");
         if(!evt.empty()){
             if(evt=="disconnected"){c->close();state.errors[r.service]="设备服务已停止";panel.dirty=true;return;}
@@ -852,6 +859,7 @@ struct App{
         WNDCLASSW wc{};wc.lpfnWndProc=dispatch;wc.hInstance=GetModuleHandleW(nullptr);wc.lpszClassName=L"Luma.Native.Alpha7";wc.hCursor=LoadCursor(nullptr,IDC_ARROW);
         if(!RegisterClassW(&wc))throw std::runtime_error("register");
         create(dock);create(bar);create(panel);
+        bus=std::make_unique<DeviceBus>(dock.hwnd);
         resolver=std::make_unique<Resolver>(dock.hwnd);
         start=lastFrame=GetTickCount64();
         monitor();rebuild();time();
@@ -865,7 +873,7 @@ struct App{
             draw();
             if(msg.message==animate&&framePending)DwmFlush();
         }
-        channels.clear();resolver.reset();app=nullptr;
+        channels.clear();bus.reset();resolver.reset();app=nullptr;
         return int(msg.wParam);
     }
 };

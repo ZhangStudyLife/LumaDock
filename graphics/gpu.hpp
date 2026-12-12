@@ -214,7 +214,7 @@ struct Surface{
     void pass(ID3D11PixelShader* shader,const float* block,Rect clip,float alpha){
         D3D11_VIEWPORT view={0,0,float(width),float(height),0,1};
         D3D11_RECT region={LONG(floorf(clip.x*dpi)),LONG(floorf(clip.y*dpi)),LONG(ceilf((clip.x+clip.w)*dpi)),LONG(ceilf((clip.y+clip.h)*dpi))};
-        auto ctx=g.ctx.Get();ctx->RSSetViewports(1,&view);ctx->RSSetState(g.raster.Get());ctx->RSSetScissorRects(1,&region);
+        auto ctx=g.ctx.Get();ctx->ClearState();ctx->RSSetViewports(1,&view);ctx->RSSetState(g.raster.Get());ctx->RSSetScissorRects(1,&region);
         ctx->UpdateSubresource(g.buffer.Get(),0,nullptr,block,0,0);
         ctx->IASetInputLayout(nullptr);
         ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -224,6 +224,10 @@ struct Surface{
         float blend[]={alpha,alpha,alpha,alpha};
         ctx->OMSetBlendState(g.opacity.Get(),blend,0xffffffff);
         ctx->OMSetRenderTargets(1,output.GetAddressOf(),nullptr);
+        if(shader==g.control.Get()){
+            ID3D11ShaderResourceView* layers[]={backInput.Get(),frontInput.Get()};
+            ctx->PSSetShaderResources(1,2,layers);
+        }
         ctx->Draw(3,0);ctx->OMSetRenderTargets(0,nullptr,nullptr);
     }
     void card(Rect r,float radius,UINT color,float alpha,float lightX,float lightY){
@@ -259,11 +263,11 @@ struct Surface{
             check(g.dev->CreateShaderResourceView(front.Get(),nullptr,&frontInput));
             overlay=wrap(front.Get());
         }
+        g.ctx->ClearState();
         g.ctx->CopySubresourceRegion(back.Get(),0,0,0,0,target.Get(),0,nullptr);
         g.ctx->GenerateMips(backInput.Get());
     }
     void lenses(const std::vector<Lens*>& controls){
-        g.ctx->PSSetShaderResources(1,1,backInput.GetAddressOf());g.ctx->PSSetShaderResources(2,1,frontInput.GetAddressOf());
         bool first=true;
         for(auto lens:controls){
             float u[340]={};u[0]=float(width);u[1]=float(height);lens->pack(u,dpi);
@@ -274,11 +278,11 @@ struct Surface{
         ID3D11ShaderResourceView* empty[2]={};g.ctx->PSSetShaderResources(1,2,empty);
     }
     // Diagnostics only. Never read back a normal animation frame.
-    void capture(const fs::path& file){
+    void capture(const fs::path& file,ID3D11Texture2D* src=nullptr){
         D3D11_TEXTURE2D_DESC td;target->GetDesc(&td);
         td.Usage=D3D11_USAGE_STAGING;td.BindFlags=td.MiscFlags=0;td.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
         ComPtr<ID3D11Texture2D> copy;check(g.dev->CreateTexture2D(&td,nullptr,&copy));
-        g.ctx->CopyResource(copy.Get(),target.Get());
+        g.ctx->CopySubresourceRegion(copy.Get(),0,0,0,0,src?src:target.Get(),0,nullptr);
         D3D11_MAPPED_SUBRESOURCE map{};check(g.ctx->Map(copy.Get(),0,D3D11_MAP_READ,0,&map));
         std::ofstream stream(file,std::ios::binary);
         for(UINT y=0;y<height;++y)stream.write(reinterpret_cast<char*>(map.pData)+map.RowPitch*y,width*4);
