@@ -61,28 +61,74 @@ impl Surface {
         out
     }
 }
-#[derive(Default)]
+// Generate the fixed optical layers together. Destroying an OpenGL context alone
+// does not release vendor driver heaps; the shader process ends after the pass.
+const CARDS: [(u32, u32, u32, u32); 7] = [
+    (0x243e5b, 512, 156, 52),
+    (0xedf5ff, 512, 156, 52),
+    (0x181921, 512, 156, 52),
+    (0x19324c, 512, 68, 24),
+    (0xf4f8ff, 512, 68, 24),
+    (0x10121b, 512, 68, 24),
+    (0xedf4ff, 320, 320, 50),
+];
+pub fn generate() -> Result<()> {
+    use std::io::Write;
+    let _ctx = unsafe { Context::open() }.ok_or("OpenGL not available")?;
+    for (color, w, h, r) in CARDS {
+        let pixels = unsafe { shade(w, h, r as f32, color, 2.) }.ok_or("glass shader failed")?;
+        fs::File::create_new(format!("glass-{color:x}.bgra"))?.write_all(&pixels.data)?;
+    }
+    Ok(())
+}
 pub struct Textures {
-    cache: HashMap<(u32, u32, u32, u32), Surface>,
+    dir: Option<tempfile::TempDir>,
+    cache: HashMap<u32, Surface>,
+}
+impl Default for Textures {
+    fn default() -> Self {
+        let dir = tempfile::tempdir().ok().and_then(|dir| {
+            let ok = std::process::Command::new(std::env::current_exe().ok()?)
+                .arg("--glass-pass")
+                .current_dir(dir.path())
+                .status()
+                .ok()?
+                .success();
+            ok.then_some(dir)
+        });
+        if let Some(out) = std::env::var_os("LUMA_BENCH_DIR") {
+            let _ = fs::write(
+                PathBuf::from(out).join("pass.txt"),
+                if dir.is_some() { "native" } else { "atlas" },
+            );
+        }
+        Self {
+            dir,
+            cache: HashMap::new(),
+        }
+    }
 }
 impl Textures {
-    pub fn get(&mut self, r: Rect, rad: f32, c: u32, scale: f32) -> &Surface {
-        let w = r.w.round().max(1.) as u32;
-        let h = r.h.round().max(1.) as u32;
-        let color = c & 0xffffff;
-        let key = (w, h, rad.to_bits(), color);
-        if !self.cache.contains_key(&key) {
-            let output =
-                unsafe { shade(w, h, rad, color, scale) }.unwrap_or_else(|| Surface::baked(color));
-            if self.cache.len() >= 5
-                || self.cache.values().map(|s| s.data.len()).sum::<usize>() + output.data.len()
-                    > 6 * 1024 * 1024
-            {
-                self.cache.clear()
+    pub fn get(&mut self, c: u32) -> &Surface {
+        let (color, w, h, _) = CARDS
+            .into_iter()
+            .find(|v| v.0 == (c & 0xffffff))
+            .unwrap_or(CARDS[6]);
+        self.cache.entry(color).or_insert_with(|| {
+            let loaded = self
+                .dir
+                .as_ref()
+                .and_then(|dir| fs::read(dir.path().join(format!("glass-{color:x}.bgra"))).ok());
+            match loaded {
+                Some(data) if data.len() == (w * h * 4) as usize => Surface {
+                    w,
+                    h,
+                    data,
+                    exact: false,
+                },
+                _ => Surface::baked(color),
             }
-            self.cache.insert(key, output);
-        }
-        &self.cache[&key]
+        })
     }
 }
 
@@ -162,7 +208,7 @@ unsafe fn shade(w: u32, h: u32, r: f32, color: u32, scale: f32) -> Option<Surfac
     if w > 16384 || h > 16384 || w as u64 * h as u64 > 8_388_608 {
         return None;
     }
-    let _ctx = Context::open()?;
+
     let create = gl!("glCreateShader", unsafe extern "system" fn(u32) -> u32);
     let source = gl!(
         "glShaderSource",

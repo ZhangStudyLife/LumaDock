@@ -307,6 +307,13 @@ enum Input {
     Point(Kind, f32, f32, i32),
 }
 fn main() {
+    #[cfg(all(windows, feature = "native-gpu"))]
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|v| v == "--glass-pass")
+    {
+        std::process::exit(if glass::generate().is_ok() { 0 } else { 1 })
+    }
     if let Err(err) = run() {
         use std::io::Write;
         if let Ok(mut f) = fs::OpenOptions::new()

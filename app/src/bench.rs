@@ -119,7 +119,7 @@ pub fn run() -> Result<()> {
         wake: Arc::new(|| {}),
     };
     let mut app = App::new(cfg, dir.clone(), sender.clone(), vec![screen.clone()]);
-    app.sync(&mut []);
+    app.rebuild();
     let mut targets = HashMap::new();
     let mut saved = HashMap::new();
     let mut painter = unsafe { platform::painter::Painter::new()? };

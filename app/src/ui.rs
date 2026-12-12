@@ -160,7 +160,7 @@ impl App {
         }
         self.rebuild()
     }
-    fn rebuild(&mut self) {
+    pub(crate) fn rebuild(&mut self) {
         self.items = self.cfg.pins.iter().cloned().map(|p| (p, vec![])).collect();
         for w in &self.windows {
             let pin = Pin::from(w.path.clone());

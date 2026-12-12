@@ -67,7 +67,7 @@ impl Painter {
         for op in &s.ops {
             match op {
                 Op::Glass(r, rad, c) => {
-                    let surface = self.lenses.get(*r, *rad, *c, s.scale);
+                    let surface = self.lenses.get(*c);
                     let props = D2D1_BITMAP_PROPERTIES {
                         pixelFormat: t.GetPixelFormat(),
                         dpiX: 96.,
