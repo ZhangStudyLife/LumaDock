@@ -142,6 +142,7 @@ pub fn run() -> Result<()> {
     let mut times = Vec::new();
     let mut seq = 0;
     for phase in ["warm", "idle", "mixed"] {
+        painter.timings = Some([0; 6]);
         let start = Instant::now();
         fs::write(dir.join("phase"), phase)?;
         let duration = if phase == "warm" {
@@ -211,6 +212,8 @@ pub fn run() -> Result<()> {
                 app.accept(e)
             }
         }
+        let [shapes, text, icons, hover, controls, cards] = painter.timings.take().unwrap();
+        fs::write(dir.join(format!("{phase}-paint.json")),json!({"unit":"ns","shapes":shapes,"text":text,"icons":icons,"hover":hover,"controls":controls,"cards":cards}).to_string())?;
         app.dismiss();
         app.tick(Instant::now());
         draws += render(&mut app, &mut painter, &mut targets, &mut saved)?;

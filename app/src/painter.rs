@@ -133,6 +133,7 @@ impl Drop for Graphics {
     }
 }
 pub(crate) struct Painter {
+    pub(crate) timings: Option<[u64; 6]>,
     token: usize,
     brush: Ptr,
     path: Ptr,
@@ -169,6 +170,7 @@ impl Painter {
         };
         check(GdiplusStartup(&mut token, &config, null_mut()))?;
         let mut painter = Self {
+            timings: None,
             token,
             brush: null_mut(),
             path: null_mut(),
@@ -316,6 +318,7 @@ impl Painter {
         GdipSetInterpolationMode(g, 3);
         GdipSetTextRenderingHint(g, 3);
         for op in ops {
+            let start = self.timings.as_ref().map(|_| Instant::now());
             match op {
                 Op::Box(r, rad, c) => {
                     if r.w <= 0. || r.h <= 0. {
@@ -387,6 +390,17 @@ impl Painter {
                         img.blit(g, area, src)
                     }
                 }
+            }
+            if let (Some(times), Some(start)) = (&mut self.timings, start) {
+                let idx = match op {
+                    Op::Box(..) => 0,
+                    Op::Text(..) => 1,
+                    Op::Image(..) => 2,
+                    Op::Glass(_, _, crate::glass::HOVER) => 3,
+                    Op::Glass(_, _, 0xfffbfcff) => 4,
+                    Op::Glass(..) => 5,
+                };
+                times[idx] += start.elapsed().as_nanos() as u64;
             }
         }
         drop(guard);
