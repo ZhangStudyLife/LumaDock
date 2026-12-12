@@ -117,6 +117,10 @@ impl App {
             .unwrap_or(&self.monitors[0])
     }
     pub fn sync(&mut self, windows: &mut [Window]) {
+        if !self.items.is_empty() && self.windows.as_slice() == windows {
+            self.dirty = true;
+            return;
+        }
         self.windows = windows.to_vec();
         self.full = windows.iter().any(|w| w.active && w.full);
         self.overlap = windows.iter().any(|w| w.active && w.overlap);

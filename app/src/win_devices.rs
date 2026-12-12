@@ -12,10 +12,7 @@ use windows::{
         System::Com::*,
     },
 };
-use windows_sys::Win32::{
-    Devices::Display::*,
-    System::{Power::*, Registry::*},
-};
+use windows_sys::Win32::System::{Power::*, Registry::*};
 pub fn defaults() -> Vec<Pin> {
     let dir = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".into());
     [
@@ -348,46 +345,9 @@ fn radio(wifi: bool) -> Result<()> {
     }
     Err("找不到无线设备".into())
 }
-fn brightness(cmd: &str, out: &mut Value) -> Result<()> {
-    let point = POINT { x: 0, y: 0 };
-    unsafe {
-        let h = MonitorFromPoint(point, MONITOR_DEFAULTTOPRIMARY);
-        let mut count = 0;
-        if GetNumberOfPhysicalMonitorsFromHMONITOR(h, &mut count) == 0 {
-            return Err("无法读取显示器".into());
-        }
-        let mut monitors = vec![PHYSICAL_MONITOR::default(); count as usize];
-        if GetPhysicalMonitorsFromHMONITOR(h, count, monitors.as_mut_ptr()) == 0 {
-            return Err("未发现显示器".into());
-        }
-        for mon in &monitors {
-            let (mut min, mut val, mut max) = (0, 0, 0);
-            if GetMonitorBrightness(mon.hPhysicalMonitor, &mut min, &mut val, &mut max) != 0
-                && max > min
-            {
-                let pc = ((val - min) * 100 / (max - min)) as i32;
-                let v = if let Some(arg) = cmd.strip_prefix("set:brightness:") {
-                    arg.parse::<i32>().unwrap_or(pc)
-                } else if let Some(arg) = cmd.strip_prefix("brightness:") {
-                    pc + arg.parse::<i32>().unwrap_or_default()
-                } else {
-                    pc
-                }
-                .clamp(0, 100);
-                if v != pc {
-                    SetMonitorBrightness(mon.hPhysicalMonitor, min + (max - min) * v as u32 / 100);
-                }
-                out["brightness"] = json!(v);
-                break;
-            }
-        }
-        DestroyPhysicalMonitors(count, monitors.as_ptr());
-    }
-    if out["brightness"].is_null() {
-        return Err("显示器不支持 DDC/CI".into());
-    }
-    Ok(())
-}
+#[path = "backlight.rs"]
+mod backlight;
+use backlight::brightness;
 pub fn device(cmd: &str) -> Result<Value> {
     unsafe {
         windows::Win32::System::WinRT::RoInitialize(
@@ -412,7 +372,7 @@ pub fn device(cmd: &str) -> Result<Value> {
         "power" => mode(arg)?,
         "mute" | "volume" => audio(cmd, &mut v)?,
         "set" if arg.starts_with("volume:") => audio(cmd, &mut v)?,
-        "brightness" => brightness(cmd, &mut v)?,
+        "brightness" | "display" => brightness(cmd, &mut v)?,
         "set" if arg.starts_with("brightness:") => brightness(cmd, &mut v)?,
         "set" | "media" | "previous" | "next" | "play" | "forward" | "rewind" => {
             v["media"] = media(cmd)?
@@ -554,17 +514,30 @@ fn switch_output(id: &str) -> Result<()> {
 }
 fn mode(key: &str) -> Result<()> {
     use windows::core::GUID;
-    #[link(name = "PowrProf")]
-    extern "system" {
-        fn PowerSetActiveOverlayScheme(scheme: *const GUID) -> u32;
-    }
+    use windows_sys::Win32::System::LibraryLoader::*;
     let guid = match key {
         "power-saver" => GUID::from_u128(0x961cc777_2547_4f9d_8174_7d86181b8a7a),
         "performance" => GUID::from_u128(0xded574b5_45a0_4f42_8737_46345c09c238),
         "balanced" => GUID::zeroed(),
         _ => return Err("未知电源模式".into()),
     };
-    if unsafe { PowerSetActiveOverlayScheme(&guid) } != 0 {
+    let status = unsafe {
+        let lib = LoadLibraryExW(
+            wide("powrprof.dll").as_ptr(),
+            null_mut(),
+            LOAD_LIBRARY_SEARCH_SYSTEM32,
+        );
+        if lib.is_null() {
+            return Err("系统电源服务不可用".into());
+        }
+        let result = GetProcAddress(lib, c"PowerSetActiveOverlayScheme".as_ptr().cast()).map(|p| {
+            let call: unsafe extern "system" fn(*const GUID) -> u32 = std::mem::transmute(p);
+            call(&guid)
+        });
+        FreeLibrary(lib);
+        result
+    };
+    if status != Some(0) {
         return Err("当前系统或电源计划不支持此模式".into());
     }
     Ok(())

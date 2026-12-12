@@ -1,7 +1,7 @@
 use super::*;
 use dbus::{blocking::Connection as Bus, message::MatchRule};
 use std::{os::unix::fs::PermissionsExt, sync::Mutex};
-fn spawn(cmd: &str, args: &[&str]) -> Result<()> {
+pub(super) fn spawn(cmd: &str, args: &[&str]) -> Result<()> {
     let mut child = Command::new(cmd)
         .args(args)
         .stdin(Stdio::null())

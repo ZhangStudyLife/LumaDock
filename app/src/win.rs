@@ -24,6 +24,7 @@ const SHOW: u32 = WM_APP + 3;
 const BAR: u32 = WM_APP + 4;
 static ROOT: AtomicUsize = AtomicUsize::new(0);
 thread_local! {
+    static CHANGED:RefCell<std::collections::HashSet<usize>>=RefCell::new(Default::default());
  static EVENTS:RefCell<VecDeque<Input>>=const{RefCell::new(VecDeque::new())};
  static KINDS:RefCell<HashMap<usize,Kind>>=RefCell::new(HashMap::new());
 }
@@ -153,13 +154,16 @@ unsafe extern "system" fn event(
     _: u32,
     _: u32,
 ) {
-    if w.is_null() || (what >= EVENT_OBJECT_CREATE && (object != 0 || GetAncestor(w, GA_ROOT) != w))
+    if w.is_null()
+        || (what >= EVENT_OBJECT_CREATE
+            && (object != 0 || (what != EVENT_OBJECT_DESTROY && GetAncestor(w, GA_ROOT) != w)))
     {
         return;
     }
     if what == EVENT_OBJECT_LOCATIONCHANGE && w != GetForegroundWindow() {
         return;
     }
+    CHANGED.with(|v| v.borrow_mut().insert(w as usize));
     EVENTS.with(|v| {
         let mut a = v.borrow_mut();
         if !matches!(a.back(), Some(Input::Windows)) {
@@ -519,6 +523,7 @@ pub struct Host {
     painter: Painter,
     windows: HashMap<Kind, HWND>,
     hooks: Vec<HWINEVENTHOOK>,
+    clients: Option<Vec<Window>>,
     thumb: Option<isize>,
     bar: bool,
     shortcut: String,
@@ -600,6 +605,7 @@ impl Host {
                 painter: Painter::new()?,
                 windows: HashMap::new(),
                 hooks,
+                clients: None,
                 thumb: None,
                 bar: false,
                 shortcut: String::new(),
@@ -623,12 +629,36 @@ impl Host {
         }
         out
     }
-    pub fn windows(&self) -> Vec<Window> {
-        let mut out = vec![];
-        unsafe {
-            EnumWindows(Some(enumerate), &mut out as *mut Vec<Window> as isize);
+    pub fn windows(&mut self) -> Vec<Window> {
+        let all = self.clients.get_or_insert_with(|| {
+            let mut initial = vec![];
+            unsafe {
+                EnumWindows(Some(enumerate), &mut initial as *mut Vec<Window> as isize);
+            }
+            initial
+        });
+        let active = unsafe { GetForegroundWindow() } as usize;
+        CHANGED.with(|changed| {
+            let mut next = Vec::<Window>::with_capacity(1);
+            for id in changed.borrow_mut().drain() {
+                unsafe {
+                    enumerate(id as HWND, &mut next as *mut Vec<Window> as isize);
+                }
+                let old = all.iter().position(|w| w.id == id as u64);
+                match (old, next.pop()) {
+                    (Some(i), Some(win)) => all[i] = win,
+                    (Some(i), None) => {
+                        all.remove(i);
+                    }
+                    (None, Some(win)) => all.push(win),
+                    _ => {}
+                }
+            }
+        });
+        for w in all.iter_mut() {
+            w.active = w.id == active as u64
         }
-        out
+        all.clone()
     }
     unsafe fn appbar(&mut self, r: Option<Rect>) {
         let mut d = APPBARDATA {

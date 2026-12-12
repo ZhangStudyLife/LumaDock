@@ -126,6 +126,10 @@ pub struct Host {
     key: u8,
     shortcut: String,
     thumb: Option<(u32, u32, u32)>,
+    clients: HashMap<u32, Window>,
+    order: Vec<u32>,
+    changed: std::collections::HashSet<u32>,
+    rescan: bool,
     expose: bool,
 }
 impl Host {
@@ -214,6 +218,10 @@ impl Host {
             key: 0,
             shortcut: String::new(),
             thumb: None,
+            clients: HashMap::new(),
+            order: vec![],
+            changed: Default::default(),
+            rescan: true,
             expose: false,
         })
     }
@@ -257,65 +265,87 @@ impl Host {
         }
         out
     }
-    pub fn windows(&self) -> Vec<Window> {
-        let c = &self.c;
-        let a = &self.a;
-        let active = prop(c, self.root, a._NET_ACTIVE_WINDOW)
+    pub fn windows(&mut self) -> Vec<Window> {
+        if self.rescan {
+            let ids = prop(&self.c, self.root, self.a._NET_CLIENT_LIST);
+            self.clients.retain(|id, _| ids.contains(id));
+            self.changed
+                .extend(ids.iter().filter(|id| !self.order.contains(id)).copied());
+            self.order = ids;
+            self.rescan = false;
+        }
+        let active = prop(&self.c, self.root, self.a._NET_ACTIVE_WINDOW)
             .first()
             .copied()
             .unwrap_or_default();
-        prop(c, self.root, a._NET_CLIENT_LIST)
-            .into_iter()
-            .filter_map(|w| {
-                if self.windows.values().any(|v| *v == w) || w == self.trays {
-                    return None;
-                }
-                let states = prop(c, w, a._NET_WM_STATE);
-                let types = prop(c, w, a._NET_WM_WINDOW_TYPE);
-                if states.contains(&a._NET_WM_STATE_SKIP_TASKBAR)
-                    || types.contains(&a._NET_WM_WINDOW_TYPE_DESKTOP)
-                    || types.contains(&a._NET_WM_WINDOW_TYPE_DOCK)
-                {
-                    return None;
-                }
-                let title = String::from_utf8_lossy(
-                    &c.get_property(false, w, a._NET_WM_NAME, AtomEnum::ANY, 0, 1024)
-                        .ok()?
-                        .reply()
-                        .ok()?
-                        .value,
-                )
-                .into_owned();
-                let pid = *prop(c, w, a._NET_WM_PID).first()?;
-                if pid == std::process::id() {
-                    return None;
-                }
-                let path = fs::read_link(format!("/proc/{pid}/exe"))
-                    .ok()?
-                    .to_string_lossy()
-                    .into_owned();
-                let overlap = w == active
-                    && c.translate_coordinates(w, self.root, 0, 0)
-                        .ok()?
-                        .reply()
-                        .ok()?
-                        .dst_y
-                        < 39;
-                let _ = c.change_window_attributes(
-                    w,
-                    &ChangeWindowAttributesAux::new()
-                        .event_mask(EventMask::PROPERTY_CHANGE | EventMask::STRUCTURE_NOTIFY),
-                );
-                Some(Window {
-                    id: w as u64,
-                    title,
-                    path,
-                    active: w == active,
-                    full: states.contains(&a._NET_WM_STATE_FULLSCREEN),
-                    overlap,
-                })
-            })
+        if self.clients.get(&active).is_none_or(|v| !v.active) && active != 0 {
+            self.changed.insert(active);
+        }
+        for v in self.clients.values_mut() {
+            v.active = v.id == active as u64;
+        }
+        for w in std::mem::take(&mut self.changed) {
+            if let Some(v) = self.read_window(w, active) {
+                self.clients.insert(w, v);
+            } else {
+                self.clients.remove(&w);
+            }
+        }
+        self.order
+            .iter()
+            .filter_map(|w| self.clients.get(w).cloned())
             .collect()
+    }
+    fn read_window(&self, w: u32, active: u32) -> Option<Window> {
+        let c = &self.c;
+        let a = &self.a;
+        if self.windows.values().any(|v| *v == w) || w == self.trays {
+            return None;
+        }
+        let states = prop(c, w, a._NET_WM_STATE);
+        let types = prop(c, w, a._NET_WM_WINDOW_TYPE);
+        if states.contains(&a._NET_WM_STATE_SKIP_TASKBAR)
+            || types.contains(&a._NET_WM_WINDOW_TYPE_DESKTOP)
+            || types.contains(&a._NET_WM_WINDOW_TYPE_DOCK)
+        {
+            return None;
+        }
+        let title = String::from_utf8_lossy(
+            &c.get_property(false, w, a._NET_WM_NAME, AtomEnum::ANY, 0, 1024)
+                .ok()?
+                .reply()
+                .ok()?
+                .value,
+        )
+        .into_owned();
+        let pid = *prop(c, w, a._NET_WM_PID).first()?;
+        if pid == std::process::id() {
+            return None;
+        }
+        let path = fs::read_link(format!("/proc/{pid}/exe"))
+            .ok()?
+            .to_string_lossy()
+            .into_owned();
+        let overlap = w == active
+            && c.translate_coordinates(w, self.root, 0, 0)
+                .ok()?
+                .reply()
+                .ok()?
+                .dst_y
+                < 39;
+        let _ = c.change_window_attributes(
+            w,
+            &ChangeWindowAttributesAux::new()
+                .event_mask(EventMask::PROPERTY_CHANGE | EventMask::STRUCTURE_NOTIFY),
+        );
+        Some(Window {
+            id: w as u64,
+            title,
+            path,
+            active: w == active,
+            full: states.contains(&a._NET_WM_STATE_FULLSCREEN),
+            overlap,
+        })
     }
     fn create(&mut self, s: &Scene) -> Result<u32> {
         let c = &self.c;
@@ -685,7 +715,7 @@ impl Host {
         Ok(())
     }
     pub fn notify(&self, msg: &str) {
-        let _ = Command::new("notify-send").args(["Luma Dock", msg]).spawn();
+        let _ = devices::spawn("notify-send", &["Luma Dock", msg]);
     }
     pub fn close(&mut self) {
         for w in self.windows.values() {
@@ -779,9 +809,19 @@ impl Host {
                         ]
                         .contains(&e.atom) =>
                     {
-                        return Ok(Input::Windows)
+                        if e.atom == self.a._NET_CLIENT_LIST {
+                            self.rescan = true
+                        } else if e.window != self.root {
+                            self.changed.insert(e.window);
+                        }
+                        return Ok(Input::Windows);
                     }
-                    XEvent::ConfigureNotify(_) => return Ok(Input::Windows),
+                    XEvent::ConfigureNotify(e)
+                        if self.clients.get(&e.window).is_some_and(|w| w.active) =>
+                    {
+                        self.changed.insert(e.window);
+                        return Ok(Input::Windows);
+                    }
                     XEvent::RandrScreenChangeNotify(_) => return Ok(Input::Displays),
                     XEvent::DamageNotify(e) => {
                         damage::subtract(&self.c, e.damage, 0u32, 0u32)?;

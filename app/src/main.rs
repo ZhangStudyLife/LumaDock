@@ -31,7 +31,7 @@ const VERSION: &str = match option_env!("LUMA_VERSION") {
     Some(v) => v,
     None => env!("CARGO_PKG_VERSION"),
 };
-#[derive(Clone, Default, Debug)]
+#[derive(Clone, Default, Debug, PartialEq)]
 struct Window {
     id: u64,
     title: String,
