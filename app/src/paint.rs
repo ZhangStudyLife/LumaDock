@@ -77,7 +77,7 @@ impl Scene {
         }
         #[cfg(feature = "native-gpu")]
         if matches!(self.kind, Kind::Panel | Kind::Bar)
-            || (self.kind == Kind::Dock && r.w.max(r.h) > 130.)
+            || (self.kind == Kind::Dock && self.ops.is_empty() && r.w.max(r.h) > 100.)
         {
             self.ops
                 .push(Op::Glass(r.scale(self.scale), rad * self.scale, color));
@@ -112,6 +112,42 @@ impl Scene {
         )
     }
     pub fn button(&mut self, r: Rect, label: impl Into<String>, key: impl Into<String>, on: bool) {
+        let label = label.into();
+        #[cfg(feature = "native-gpu")]
+        {
+            let rad = (r.h * 0.42).min(14.);
+            self.block(rect(r.x, r.y + 1.5, r.w, r.h), rad, 0x19304d82);
+            self.block(r, rad, if on { 0xff145ee4 } else { 0xcfffffff });
+            self.block(
+                r.inset(1.),
+                rad - 1.,
+                if on { 0xff3285fb } else { 0x8ceaf3ff },
+            );
+            self.block(rect(r.x + rad, r.y, r.w - 2. * rad, 1.), 0., 0xecffffff);
+            let glyph = match label.as_str() {
+                "×" => "X",
+                "‹" => "ChevronLeft",
+                "›" => "ChevronRight",
+                "⚙" => "Settings2",
+                _ => "",
+            };
+            if !glyph.is_empty() {
+                let size = r.h.min(r.w) * 0.56;
+                self.icon(
+                    rect(
+                        r.x + (r.w - size) * 0.5,
+                        r.y + (r.h - size) * 0.5,
+                        size,
+                        size,
+                    ),
+                    format!("original/{glyph}"),
+                    if on { WHITE } else { INK },
+                );
+                self.hit(r, key);
+                return;
+            }
+        }
+        #[cfg(not(feature = "native-gpu"))]
         self.block(r, 10., if on { BLUE } else { 0xbaffffff });
         self.text(r.inset(3.), label, 13., if on { WHITE } else { INK });
         self.hit(r, key)

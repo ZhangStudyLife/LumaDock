@@ -124,7 +124,9 @@ impl Textures {
             .find(|v| v.0 == (c & 0xffffff))
             .unwrap_or(CARDS[6]);
         let alpha = (c >> 24) as u8;
-        if self.cache.get(&color).is_none_or(|entry| entry.1 != alpha) {
+        // The moving lens and the slider knob share a texture but have different opacity.
+        let key = if color == 0xfbfcff { c } else { color };
+        if self.cache.get(&key).is_none_or(|entry| entry.1 != alpha) {
             let loaded = self
                 .dir
                 .as_ref()
@@ -138,9 +140,9 @@ impl Textures {
                     *value = ((*value as u16 * alpha as u16 + 127) / 255) as u8;
                 }
             }
-            self.cache.insert(color, (image, alpha));
+            self.cache.insert(key, (image, alpha));
         }
-        &self.cache[&color].0
+        &self.cache[&key].0
     }
 }
 
@@ -321,20 +323,22 @@ unsafe fn shade(w: u32, h: u32, r: f32, color: u32, scale: f32) -> Option<Surfac
         ("FieldRadius", radius),
         ("Bevel", (radius * 1.2).clamp(2., 50.4)),
         ("Band", 12.348),
-        ("EdgeClear", 0.2),
+        ("EdgeClear", 0.42),
         ("EdgeBand", 0.245),
         ("BendCurve", 12.),
         ("FrostEdge", 1.),
         ("Saturation", 1.5),
-        ("Rim", 0.000055),
-        ("Inner", 0.00001),
-        ("TopRefl", 0.00003),
-        ("TopBase", 0.000002),
-        ("Caustic", 0.000008),
-        ("RimWidth", 1.),
-        ("Fresnel", 0.02),
+        ("Rim", 0.68),
+        ("Inner", 0.19),
+        ("TopRefl", 0.15),
+        ("TopBase", 0.012),
+        ("Caustic", 0.17),
+        ("RimWidth", 1.34),
+        ("Fresnel", 0.23),
         ("ShadowSoft", 20.),
         ("Fall", 1.),
+        ("LightMix", 0.94),
+        ("BezelShine", 0.8),
     ] {
         if !(knob && name == "FrostEdge") {
             one(loc(name), v)

@@ -548,6 +548,9 @@ unsafe fn create_surface(kind: Kind, name: &str, r: Rect, scale: f32) -> Result<
 }
 
 #[cfg(feature = "native-gpu")]
+#[path = "frost.rs"]
+mod frost;
+#[cfg(feature = "native-gpu")]
 #[path = "painter.rs"]
 pub(crate) mod painter;
 #[path = "panels.rs"]
@@ -555,6 +558,8 @@ mod panels;
 pub struct Host {
     #[cfg(feature = "native-gpu")]
     painter: painter::Painter,
+    #[cfg(feature = "native-gpu")]
+    frost: HashMap<Kind, Option<frost::Frost>>,
     panels: panels::Panels,
 
     main: HWND,
@@ -649,6 +654,8 @@ impl Host {
                 engine: edge::Engine::new()?,
                 #[cfg(feature = "native-gpu")]
                 painter: painter::Painter::new()?,
+                #[cfg(feature = "native-gpu")]
+                frost: HashMap::new(),
                 views: HashMap::new(),
                 panels: Default::default(),
                 windows: HashMap::new(),
@@ -838,6 +845,11 @@ impl Host {
                         DwmUnregisterThumbnail(t);
                     }
                 }
+                self.frost.retain(|kind, _| {
+                    frames.iter().any(|s| {
+                        s.kind == *kind && matches!(s.ops.first(), Some(paint::Op::Glass(..)))
+                    })
+                });
                 self.windows.retain(|kind, w| {
                     if frames.iter().any(|s| s.kind == *kind) {
                         true
@@ -889,6 +901,15 @@ impl Host {
                             SetForegroundWindow(w);
                         } else {
                             ShowWindow(w, SW_SHOWNOACTIVATE);
+                        }
+                    }
+                    if let Some(paint::Op::Glass(r, radius, _)) = s.ops.first() {
+                        if let Some(layer) = self
+                            .frost
+                            .entry(s.kind)
+                            .or_insert_with(|| frost::Frost::create())
+                        {
+                            layer.place(w, s, *r, *radius);
                         }
                     }
                     if let Some(src) = s.thumb {

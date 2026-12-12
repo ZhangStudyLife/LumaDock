@@ -248,6 +248,27 @@ impl Painter {
             std::ptr::write_bytes(pixels, 0, bytes);
             self.paint(pixels, width, height, s, &s.ops)?;
         }
+        if let Some(out) = std::env::var_os("LUMA_BENCH_FRAMES")
+            .filter(|_| std::env::args().nth(1).as_deref() == Some("--bench"))
+        {
+            if matches!(s.kind, Kind::Panel | Kind::Dock) {
+                let layer = if s.kind == Kind::Panel {
+                    "panel"
+                } else if s
+                    .ops
+                    .iter()
+                    .any(|op| matches!(op, Op::Glass(_, _, 0x99fbfcff)))
+                {
+                    "hover"
+                } else {
+                    "dock"
+                };
+                let path = PathBuf::from(out).join(format!("{layer}-{width}-{height}.bgra"));
+                if !path.exists() {
+                    fs::write(path, std::slice::from_raw_parts(pixels, bytes))?;
+                }
+            }
+        }
         let pt = POINT {
             x: s.area.x.round() as i32,
             y: s.area.y.round() as i32,

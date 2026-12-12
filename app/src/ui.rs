@@ -1,3 +1,5 @@
+#[cfg(feature = "native-gpu")]
+mod brightness;
 mod desktop;
 mod web;
 use crate::*;
@@ -16,6 +18,8 @@ pub struct App {
     hover: Option<usize>,
     zoom: Vec<f32>,
     pointer_slot: f32,
+    #[cfg(feature = "native-gpu")]
+    light: Option<(Rect, f32, f32)>,
     motion_start: Instant,
     animating: bool,
     clicked: Option<(usize, Instant)>,
@@ -87,6 +91,8 @@ impl App {
             hover: None,
             zoom: vec![],
             pointer_slot: 0.,
+            #[cfg(feature = "native-gpu")]
+            light: None,
             motion_start: now,
             animating: false,
             clicked: None,
@@ -511,6 +517,10 @@ impl App {
         }
     }
     pub fn dismiss(&mut self) {
+        #[cfg(feature = "native-gpu")]
+        {
+            self.light = None;
+        }
         self.panel.clear();
         self.from_center = false;
         self.calendar_from_dock = false;
@@ -645,6 +655,21 @@ impl App {
     pub fn pointer(&mut self, kind: Kind, s: &Scene, x: f32, y: f32, b: i32) {
         let hit = s.hits.iter().rev().find(|(r, _)| r.contains(x, y));
         let cmd = hit.map_or("", |h| h.1.as_str());
+        #[cfg(feature = "native-gpu")]
+        if kind == Kind::Panel {
+            let next = hit
+                .filter(|(r, key)| {
+                    b != -2
+                        && !key.is_empty()
+                        && !key.starts_with("slider:")
+                        && r.h >= 24. * s.scale
+                })
+                .map(|(r, _)| (*r, (x / 3.).round() * 3., (y / 3.).round() * 3.));
+            if self.light != next {
+                self.light = next;
+                self.dirty = true;
+            }
+        }
         if kind == Kind::Dock || kind == Kind::Preview {
             self.inside = b != -2;
             if self.inside {
@@ -657,15 +682,15 @@ impl App {
             if kind == Kind::Dock {
                 if cmd.starts_with("item:") && b == 0 {
                     let side = self.cfg.text("position") != "bottom";
-                    let g = self.web_geometry();
-                    let step = g["step"].as_f64().unwrap_or(1.) as f32;
-                    let coordinate = if side {
-                        y - s.area.h / 2.
+                    // Map against the actual compressed native slot, including DPI.
+                    let (r, key) = hit.unwrap();
+                    let center = index(key, "item:").unwrap_or(0) as f32;
+                    let fraction = if side {
+                        (y - r.y) / r.h
                     } else {
-                        x - s.area.w / 2.
+                        (x - r.x) / r.w
                     };
-                    let slot = (coordinate / (s.scale * step)
-                        + (self.items.len() as f32 - 1.) / 2.)
+                    let slot = (center + fraction - 0.5)
                         .clamp(0., self.items.len().saturating_sub(1) as f32);
                     if (slot - self.pointer_slot).abs() > 0.01 {
                         self.pointer_slot = slot;
@@ -732,6 +757,26 @@ impl App {
         }
         if b == 1 {
             self.drag = Some((cmd.to_string(), x, y))
+        }
+        #[cfg(feature = "native-gpu")]
+        if let Some((key, _, _)) = &self.drag {
+            if let Some(id) = key.strip_prefix("display-slider:") {
+                if let Some((r, _)) = s.hits.iter().find(|(_, k)| k == key) {
+                    let level = (((x - r.x) / r.w).clamp(0., 1.) * 100.).round() as i32;
+                    if b == 2 {
+                        let arg = json!({"mode":"brightness","action":"set","id":id,"value":level});
+                        self.drag = None;
+                        self.seek = None;
+                        if let Err(e) = self.web_hardware(&arg) {
+                            self.status = e.to_string()
+                        }
+                    } else if b == 0 || b == 1 {
+                        self.seek = Some(level);
+                    }
+                    self.dirty = true;
+                    return;
+                }
+            }
         }
         if b == 0 || b == 1 {
             if let Some((r, key)) =
@@ -810,6 +855,17 @@ impl App {
         let (action, arg) = key.split_once(':').unwrap_or((key, ""));
         let i = arg.parse::<usize>().unwrap_or(0);
         match action {
+            #[cfg(feature = "native-gpu")]
+            "light-step" => {
+                if let Some((id, v)) = arg.rsplit_once(':') {
+                    if let Ok(value) = v.parse::<u8>() {
+                        let arg = json!({"mode":"brightness","action":"set","id":id,"value":value});
+                        if let Err(e) = self.web_hardware(&arg) {
+                            self.status = e.to_string()
+                        }
+                    }
+                }
+            }
             "exit" => self.exit = true,
             "close" => self.dismiss(),
             "bar" => match arg {
@@ -1077,7 +1133,13 @@ impl App {
         let margin = p.num("size") * (p.num("zoom") - 1.) + 16.;
         let len = if side { a.h - 42. } else { a.w };
         let step = (p.num("size") + p.num("gap")).min(((len - margin * 2. - 38.) / n).max(14.));
-        let size = p.num("size").min(step - 3.);
+        let size = p.num("size").min(
+            step - if NATIVE {
+                (step * 0.17).clamp(4., 10.)
+            } else {
+                3.
+            },
+        );
         let span = n * step + 38.;
         let thick = size + 26.;
         let width = span + margin * 2.;
@@ -1113,21 +1175,14 @@ impl App {
             let slab = pos(margin, edge, span, thick);
             dock.glass(slab, 26., bg("dockOpacity"));
             dock.hit(slab, "");
+            let total_zoom: f32 = self.zoom.iter().sum();
+            let mut expanded = 0.;
             for (i, (pin, wins)) in self.items.iter().enumerate() {
                 let anchor = margin + 19. + (i as f32 + 0.5) * step;
-                let d = i as f32 - self.pointer_slot;
-                let ease = |x: f32| {
-                    let v = x.clamp(0., 1.);
-                    v * v * (3. - 2. * v)
-                };
-                let spread = if self.hover.is_some() && p.on("motion") {
-                    d.signum()
-                        * (0.57 * ease(d.abs()) + 0.16 * ease(d.abs() - 1.))
-                        * size
-                        * (p.num("zoom") - 1.)
-                } else {
-                    0.
-                };
+                // Integrate the animated widths so neighbours part and settle together.
+                let extra = size * (p.num("zoom") - 1.);
+                let spread = extra * (expanded + 0.5 * self.zoom[i] - total_zoom * 0.5);
+                expanded += self.zoom[i];
                 let axis = anchor + spread;
                 let z = size * (1. + self.zoom[i] * (p.num("zoom") - 1.));
                 let mut shift = (z - size) * 0.5;
@@ -1151,6 +1206,38 @@ impl App {
                 }
                 let mid = edge + thick / 2. + if left { shift } else { -shift };
                 let r = pos(axis - z / 2., mid - z / 2., z, z);
+                #[cfg(feature = "native-gpu")]
+                if self.zoom[i] > 0.03 {
+                    let t = self.zoom[i];
+                    let diameter = z * (0.83 + 0.37 * t);
+                    let lens = pos(
+                        axis - diameter / 2.,
+                        mid - diameter / 2.,
+                        diameter,
+                        diameter,
+                    );
+                    dock.block(
+                        rect(lens.x, lens.y + 2., lens.w, lens.h),
+                        diameter / 2.,
+                        0x243f577b,
+                    );
+                    dock.ops.push(paint::Op::Glass(
+                        lens.scale(m.scale),
+                        diameter * 0.5 * m.scale,
+                        0x99fbfcff,
+                    ));
+                    let gleam = diameter * 0.32;
+                    dock.block(
+                        rect(
+                            lens.x + diameter * (0.20 + 0.18 * t),
+                            lens.y + diameter * 0.048,
+                            gleam,
+                            1.8,
+                        ),
+                        1.,
+                        0xdfffffff,
+                    );
+                }
                 let special =
                     i + 1 == self.items.len() || (p.on("calendar") && i + 2 == self.items.len());
                 let pack = p.text("dockPack");
@@ -1274,7 +1361,39 @@ impl App {
             frames.push(bar)
         }
         if !self.panel.is_empty() {
-            frames.push(self.panel_scene(a, m.scale))
+            let panel = self.panel_scene(a, m.scale);
+            #[cfg(feature = "native-gpu")]
+            let panel = {
+                let mut scene = panel;
+                if let Some((r, x, y)) = self
+                    .light
+                    .filter(|(r, _, _)| scene.hits.iter().any(|(v, _)| v == r))
+                {
+                    let t = scene.scale;
+                    let inset = r.inset(1.5 * t);
+                    scene.ops.push(paint::Op::Box(
+                        inset,
+                        12. * t,
+                        if self.drag.is_some() {
+                            0x263e7de8
+                        } else {
+                            0x26ffffff
+                        },
+                    ));
+                    let w = (r.w * 0.38).min(52. * t);
+                    let dx = (x - w / 2.).clamp(r.x + w / 2., r.x + r.w - w * 1.5);
+                    let edge = if y < r.y + r.h / 2. {
+                        r.y
+                    } else {
+                        r.y + r.h - 2. * t
+                    };
+                    scene
+                        .ops
+                        .push(paint::Op::Box(rect(dx, edge, w, 2. * t), t, 0xe6ffffff));
+                }
+                scene
+            };
+            frames.push(panel)
         }
         frames
     }
@@ -1525,6 +1644,10 @@ impl App {
     fn panel_scene(&self, a: Rect, scale: f32) -> Scene {
         let p = &self.cfg;
         let key = self.panel.as_str();
+        #[cfg(feature = "native-gpu")]
+        if key == "brightness" {
+            return self.brightness_panel(a, scale);
+        }
         let settings = PAGES.iter().any(|(k, _)| *k == key);
         let width = if settings { 570. } else { 402. };
         let height: f32 = if settings {
@@ -1550,7 +1673,11 @@ impl App {
             a.y + 45.
         };
         let mut s = Scene::new(Kind::Panel, rect(x, y, width, height), scale);
-        s.glass(rect(0., 0., width, height), 22., 0xf5e1ebf7);
+        s.glass(
+            rect(0., 0., width, height),
+            24.,
+            if NATIVE { 0xd4edf4ff } else { 0xf5e1ebf7 },
+        );
         let title = match key {
             "controls" => "控制中心",
             "battery" => "电源管理",
@@ -2189,6 +2316,33 @@ mod tests {
         a.inside = true;
         a.tick(t + ms(660));
         assert!(!a.hidden);
+    }
+    #[cfg(feature = "native-gpu")]
+    #[test]
+    fn display_cards_follow_monitor_count_and_drag_without_writing() {
+        let mut app = state();
+        app.panel = "brightness".into();
+        app.devices = json!({"brightnessList":[["显示器 1   80%     − 2%","device:display:0-0:-2"],["显示器 1   80%     ＋ 2%","device:display:0-0:2"]]});
+        let desktop = rect(0., 0., 1920., 1080.);
+        let panel = app.panel_scene(desktop, 1.5);
+        assert_eq!(panel.area.h, 236. * 1.5);
+        let (r, _) = panel
+            .hits
+            .iter()
+            .find(|(_, key)| key == "display-slider:0-0")
+            .unwrap();
+        app.pointer(Kind::Panel, &panel, r.x + r.w * 0.25, r.y + 1., 1);
+        assert_eq!(app.seek, Some(25));
+        assert!(!app.busy);
+        app.dismiss();
+        app.panel = "brightness".into();
+        app.devices["brightnessList"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!(["显示器 2   30%     − 2%", "device:display:1-0:-2"]));
+        let two = app.panel_scene(desktop, 1.);
+        assert_eq!(two.area.h, 348.);
+        assert!(two.hits.iter().any(|(_, k)| k == "light-step:1-0:32"));
     }
     #[test]
     fn grouping_and_panel_geometry() {

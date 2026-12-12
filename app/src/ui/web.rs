@@ -21,7 +21,7 @@ fn rows<'a>(d: &'a Value, mode: &str) -> impl Iterator<Item = (&'a str, &'a str)
         .filter_map(|row| Some((row[0].as_str()?, row[1].as_str()?)))
 }
 
-fn hardware(d: &Value, mode: &str) -> Value {
+pub(super) fn hardware(d: &Value, mode: &str) -> Value {
     if d["hardware"][mode].is_object() {
         return d["hardware"][mode].clone();
     }
@@ -600,7 +600,7 @@ impl App {
         })
     }
 
-    fn web_hardware(&mut self, arg: &Value) -> Result<()> {
+    pub(super) fn web_hardware(&mut self, arg: &Value) -> Result<()> {
         let mode = self.panel.as_str();
         let action = arg["action"].as_str().unwrap_or("list");
         if arg["mode"] != mode || !matches!(mode, "volume" | "brightness" | "battery") {

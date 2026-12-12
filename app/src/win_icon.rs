@@ -26,7 +26,23 @@ pub fn icon(path: &str, size: u32) -> Option<Vec<u8>> {
         return None;
     }
     let pixels = unsafe { shell_icon(path, size) };
-    pixels.or_else(|| super::small_icon(path, size))
+    let mut pixels = pixels.or_else(|| super::small_icon(path, size))?;
+    // Some shell extensions return straight BGRA despite the HBITMAP contract.
+    // PARGB requires transparent pixels to be black and every channel <= alpha.
+    let straight = pixels
+        .chunks_exact(4)
+        .any(|p| p[3] > 0 && p[..3].iter().any(|&v| v.saturating_sub(p[3]) > 8));
+    for px in pixels.chunks_exact_mut(4) {
+        let a = px[3];
+        for c in &mut px[..3] {
+            *c = if straight {
+                ((*c as u16 * a as u16 + 127) / 255) as u8
+            } else {
+                (*c).min(a)
+            };
+        }
+    }
+    pixels.chunks_exact(4).any(|p| p[3] > 0).then_some(pixels)
 }
 
 unsafe fn shell_icon(path: &str, size: u32) -> Option<Vec<u8>> {
