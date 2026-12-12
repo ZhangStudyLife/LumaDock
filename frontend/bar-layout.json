@@ -1,0 +1,20 @@
+{
+  "left": [
+    "menu",
+    "active",
+    "desktop",
+    "folders",
+    "settings"
+  ],
+  "right": [
+    "brightness",
+    "volume",
+    "bluetooth",
+    "wifi",
+    "battery",
+    "controls",
+    "calendar",
+    "media"
+  ],
+  "hidden": ["media"]
+}

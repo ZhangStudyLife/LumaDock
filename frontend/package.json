@@ -1,0 +1,19 @@
+{
+  "name": "lumadock-frontend",
+  "private": true,
+  "license": "MIT",
+  "scripts": {
+    "build": "vite build",
+    "test": "node --test bridge.test.mjs"
+  },
+  "devDependencies": {
+    "vite": "^7.2.0",
+    "@tailwindcss/vite": "^4.2.0",
+    "tailwindcss": "^4.2.0",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0",
+    "lucide-react": "^0.577.0",
+    "@ui-sdk/react": "0.1.0-beta.13",
+    "@ui-sdk/core": "0.1.0-beta.13"
+  }
+}

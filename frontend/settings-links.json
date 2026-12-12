@@ -1,0 +1,44 @@
+{
+  "brightness": [
+    "显示",
+    "ms-settings:display"
+  ],
+  "media": ["声音", "ms-settings:sound"],
+  "volume": [
+    "声音",
+    "ms-settings:sound"
+  ],
+  "bluetooth": [
+    "蓝牙和其他设备",
+    "ms-settings:bluetooth"
+  ],
+  "wifi": [
+    "Wi-Fi",
+    "ms-settings:network-wifi"
+  ],
+  "battery": [
+    "电池",
+    "ms-settings:batterysaver"
+  ],
+  "calendar": [
+    "日期和时间",
+    "ms-settings:dateandtime"
+  ],
+  "desktop": [
+    "桌面背景",
+    "ms-settings:personalization-background"
+  ],
+  "controls": [
+    "Luma 偏好",
+    null
+  ],
+  "folders": ["Luma 偏好", null],
+  "settings": [
+    "Luma 偏好",
+    null
+  ],
+  "menu": [
+    "Luma 偏好",
+    null
+  ]
+}

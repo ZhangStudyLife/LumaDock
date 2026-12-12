@@ -1,0 +1,163 @@
+name: Native CI
+on:
+  pull_request:
+  push:
+    branches: ['**']
+  workflow_call:
+    inputs:
+      version: { type: string, required: true }
+permissions:
+  contents: read
+env:
+  LUMA_VERSION: ${{ inputs.version || '1.0.0' }}
+  CARGO_TERM_COLOR: never
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-22.04, target: x86_64-unknown-linux-gnu, arch: linux-amd64}
+          - {os: windows-2022, target: i686-pc-windows-msvc, arch: win-x86}
+          - {os: windows-2022, target: x86_64-pc-windows-msvc, arch: win-x64}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - if: runner.os == 'Linux'
+        run: python3 -m unittest discover -s tools -p 'test_*.py'
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get -o Dir::Etc::sourceparts=- -o Dir::Etc::sourcelist=/etc/apt/sources.list update
+          sudo apt-get install -y libpango1.0-dev libcairo2-dev libdbus-1-dev libpulse-dev libgdk-pixbuf-2.0-dev libwebkit2gtk-4.1-dev
+      - if: matrix.arch == 'win-x86'
+        run: choco install nasm -y --no-progress; "C:\Program Files\NASM" >> $env:GITHUB_PATH
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Build original Liquid Glass renderer
+        working-directory: frontend
+        run: |
+          npm ci --ignore-scripts
+          npm test
+          npm run build
+          node ../tools/check-renderer.mjs
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.93.0
+          targets: ${{ matrix.target }}
+          components: rustfmt,clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.arch }}
+          cache-on-failure: true
+      - run: cargo test --locked --target ${{ matrix.target }}
+      - run: cargo clippy --locked --all-targets --target ${{ matrix.target }}
+      - run: cargo fmt --all --check
+      - run: cargo build --locked --release --target ${{ matrix.target }}
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -Type Directory -Path release, stage | Out-Null
+          Copy-Item target/${{ matrix.target }}/release/lumadock.exe stage/LumaDock.exe
+          Copy-Item -Recurse LICENSE,LICENSE-liquid-glass,licenses stage/
+          $meta = @{ name = "lumadock"; version = $env:LUMA_VERSION; arch = "${{ matrix.arch }}" }
+          $meta | ConvertTo-Json | Set-Content -Encoding utf8NoBOM stage/manifest.json
+          $exe = Get-Item stage/LumaDock.exe
+          $file = [IO.BinaryReader]::new($exe.OpenRead())
+          try {
+            $file.BaseStream.Position = 0x3c
+            $file.BaseStream.Position = $file.ReadUInt32() + 4
+            $expected = if ("${{ matrix.arch }}" -eq "win-x86") { 0x14c } else { 0x8664 }
+            if ($file.ReadUInt16() -ne $expected) { throw "Wrong executable architecture" }
+          } finally { $file.Dispose() }
+          Compress-Archive stage/* "release/LumaDock-$env:LUMA_VERSION-${{ matrix.arch }}.zip"
+      - name: Verify Windows renderer startup
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./tools/check-startup.ps1
+      - if: runner.os == 'Linux'
+        run: bash tools/package-deb.sh "$LUMA_VERSION" target/${{ matrix.target }}/release/lumadock
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.arch }}
+          path: release/*
+          if-no-files-found: error
+  gpu:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/refactor/native'
+    runs-on: windows-2022
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {target: x86_64-pc-windows-msvc, artifact: native-gpu}
+          - {target: i686-pc-windows-msvc, artifact: native-gpu-x86}
+    steps:
+      - uses: actions/checkout@v4
+      - if: matrix.artifact == 'native-gpu-x86'
+        run: choco install nasm -y --no-progress; "C:\Program Files\NASM" >> $env:GITHUB_PATH
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.93.0
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.artifact }}
+          cache-on-failure: true
+      - run: cargo test --locked --features native-gpu --release --target ${{ matrix.target }}
+      - run: cargo build --locked --features native-gpu --release --target ${{ matrix.target }}
+      - shell: pwsh
+        run: |
+          New-Item -Type Directory -Path gpu | Out-Null
+          Copy-Item target/${{ matrix.target }}/release/lumadock.exe gpu/LumaDock.exe
+          Copy-Item -Recurse LICENSE,LICENSE-liquid-glass,licenses gpu/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: gpu/*
+  native-linux:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/refactor/native'
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          sudo apt-get -o Dir::Etc::sourceparts=- -o Dir::Etc::sourcelist=/etc/apt/sources.list update
+          sudo apt-get install -y libpango1.0-dev libcairo2-dev libdbus-1-dev libpulse-dev libgdk-pixbuf-2.0-dev libwebkit2gtk-4.1-dev libgl-dev libegl-dev xvfb xauth
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.93.0
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: gpu-linux
+          cache-on-failure: true
+      - run: cargo test --locked --features native-gpu
+      - run: cargo build --locked --features native-gpu --release
+      - run: |
+          mkdir -p "$RUNNER_TEMP/lenses"
+          (cd "$RUNNER_TEMP/lenses" && xvfb-run -a "$GITHUB_WORKSPACE/target/release/lumadock" --glass-pass)
+          if ldd target/release/lumadock | grep -E 'libwebkit|javascriptcore'; then exit 1; fi
+          LUMA_NATIVE_GPU=1 bash tools/package-deb.sh "$LUMA_VERSION"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-linux
+          path: release/*
+  deb:
+    needs: build
+    strategy:
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-amd64
+      - run: |
+          sources=/etc/apt/sources.list
+          if [ -f /etc/apt/sources.list.d/ubuntu.sources ]; then sources=/etc/apt/sources.list.d/ubuntu.sources; fi
+          sudo apt-get -o Dir::Etc::sourceparts=- -o Dir::Etc::sourcelist="$sources" update
+          sudo apt-get install -y --no-install-recommends ./*.deb xvfb xauth dbus-x11 openbox picom libgl1-mesa-dri
+          test "$(lumadock --version)" = "Luma Dock $LUMA_VERSION"
+          bash tools/check-startup.sh
+          sudo apt-get remove -y lumadock

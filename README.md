@@ -1,62 +1,55 @@
 # Luma Dock
 
-适用于 Windows 10/11 x64 的桌面 Dock 和透明顶部菜单栏，解压即可运行。
+Luma Dock 是带透明顶部栏的原生桌面 Dock。界面和动效沿用原版 React、CSS 和 Liquid Glass WebGL 2 实现。本仓库以 [807454213/LumaDock v0.13.5](https://github.com/807454213/LumaDock/tree/v0.13.5) 为基线独立开发，保留原始提交、作者和许可。
 
-![鼠标移过 Dock 时，当前图标放大并显示应用名称](docs/images/dock-hover.gif)
+**当前为 Rust 移植开发版。** 正式发行前需要通过功能对照、性能和回退验收。构建中的 1.0.0 是候选版本号。测试包在 [Native CI](https://github.com/ZhangStudyLife/LumaDock/actions/workflows/ci.yml) 的成功构建下，正式版以[本仓库 Releases](https://github.com/ZhangStudyLife/LumaDock/releases) 为准。
 
-## 下载和使用
+## Alpha 4 GPU 试用版
 
-**[下载 v0.13.5 免安装版 · Windows x64 ZIP](https://github.com/807454213/LumaDock/releases/download/v0.13.5/LumaDock-0.13.5-win-x64.zip)** · [SHA-256 校验值](https://github.com/807454213/LumaDock/releases/download/v0.13.5/LumaDock-0.13.5-win-x64.zip.sha256) · [全部版本](https://github.com/807454213/LumaDock/releases)
+在开发分支构建时使用 `cargo build --locked --release --features native-gpu`。Windows 版使用 WGL，Ubuntu X11 版使用 EGL，Linux 开发环境另需 `libegl-dev libgl-dev`。仓库同时保留默认的 Alpha 3 WebView 实现供外观对照。
 
-v0.13.5 为简易播放器加入点击回弹。点击顶部栏曲名打开详情，可查看应用提供的专辑封面和播放进度；支持跳转的曲目可拖动进度条，松手后跳到所选时间。
+原生版通过短时图形进程执行移植的 Liquid Glass 卡片和控件 GLSL，生成预乘透明纹理。显卡不支持所需的 OpenGL 版本时使用预先生成的纹理。Windows 由 GDI+ 和分层窗口完成后续合成，Linux 使用 Cairo 与 XRender。常驻进程不会创建网页视图。玻璃材质复用了原有着色计算，面板布局及动画改为 Rust 实现，未完成逐像素对照。光照贴图在启动时生成，动态折射及网页控件行为有差异。冷启动资源应单独统计。
 
-**从 v0.10.3 及以上版本升级**，打开「设置 → 位置与行为 → 检查更新」，点击「下载并更新」。软件会校验发行包、自动解压并重启。
+Windows 内部测试使用 `tools/measure-native.ps1`，传入 `-Binary`、`-SHA256`、`-Seconds 600 -Rounds 3`。每轮使用独立配置目录和隐藏渲染表面。只调用程序内部的按钮命中和绘制逻辑，不占用桌面工作区，不注册托盘或系统快捷键。它不能验证真实桌面的窗口切换、合成器延迟和外部输入。测试结果不得替代正式发布的同机对照和功能验收。
 
-**从 v0.10.2 或更早版本升级**，请先从系统托盘退出旧版，再按下列步骤手动升级一次。个人设置会保留。
+## 默认版安装和迁移
 
-1. 完整解压 ZIP，保留文件夹内的所有文件。
-2. 双击 `LumaDock.exe` 启动，无需单独安装 Node.js 或 Electron。
-3. 点击 Dock 齿轮进入设置。要退出程序，右键点击系统托盘里的 Luma Dock 图标，选择「退出 Luma Dock」。
+| 平台 | 包 | 使用方式 |
+| --- | --- | --- |
+| Windows 10 1809 及以上，x86 | `LumaDock-<版本>-win-x86.zip` | 解压后运行 LumaDock.exe |
+| Windows 10 1809 及以上、Windows 11，x64 | `LumaDock-<版本>-win-x64.zip` | 解压后运行 LumaDock.exe |
+| Ubuntu 22.04 / 24.04，amd64 X11 | `lumadock_<版本>_amd64.deb` | 在下载目录运行 `sudo apt install ./lumadock_<版本>_amd64.deb` |
 
-> 程序尚未签名。请从本仓库的 Releases 下载，运行前核对 ZIP 的 SHA-256 校验值。
+Windows 需要已安装 Microsoft Edge WebView2 Runtime，Ubuntu 需要 WebKitGTK 4.1。应用随包提供本地前端。需要可用的 WebGL 2 才能显示原版的完整玻璃材质。
 
-## 主要功能
+Windows 第一次切换时，先退出原版，解压到新的可写目录。原版更新器绑定了上游仓库和 Electron 文件结构。建议保留原版目录以便回退。
 
-- **Dock** 可停靠在底部或侧边，支持固定应用、拖动排序、悬停放大、窗口预览、自动隐藏和开机自启。
-- **快捷控制** 可开关移动热点、保持屏幕常亮、截图、打开计算器或显示桌面，也可切换音频输出、分别调节多台显示器的亮度、连接 Wi-Fi 和蓝牙设备、切换电源模式。在亮度或音量图标上滚动鼠标即可调节，右键打开对应的系统设置。
+Windows 读取 `%APPDATA%\Luma Dock\dock.json`，Ubuntu 读取 `$XDG_CONFIG_HOME/luma-dock/dock.json`，默认位于 `~/.config/luma-dock/`。首次读取已有配置会在同一目录备份 `dock.pre-native.json`。两个 Windows 版本共用配置，请避免同时运行。
 
-<p align="center">
-  <img src="docs/images/controls.png" width="32%" alt="控制中心的网络、亮度和音量快捷操作">
-  <img src="docs/images/volume.png" width="32%" alt="查看正在播放的设备并切换音频输出">
-  <img src="docs/images/brightness.png" width="32%" alt="分别调节三台显示器的亮度">
-</p>
+## 操作
 
-- **顶部菜单栏** 会为最大化和贴靠窗口预留空间。你可以调整透明度、图标样式、大小、间距和顺序，也可以自定义日期和时间格式，或让日期时间居中显示。
+- 从底部 Dock 的设置图标进入偏好设置。支持左侧、底部和右侧停靠。拖动已固定的图标可重排，拖入应用或文件夹可固定。右键固定图标可移除入口。
+- 点击已有一个窗口的应用可切换或最小化，多窗口应用可从标题列表选择。悬停显示预览。右键托盘或打开顶部栏菜单可退出。
+- 在顶部栏拖动项目，开启或关闭拖动吸附。可调整透明度、图标、时间格式、百分比与媒体显示。常用文件夹快捷键默认为 Ctrl+Alt+E。
+- 从控制中心切换设备，滚动亮度和音量图标可按 2% 调节。权限和设备能力取决于本机硬件、驱动、系统服务和桌面环境。Ubuntu 需要 X11 合成器、D-Bus 会话及 deb 推荐依赖。
+- “位置与行为”页支持手动检查和下载取消。自动提醒在启动 15 秒后检查，之后每 6 小时检查一次，失败后 30 分钟重试。只有用户确认后才安装。Ubuntu 需要系统授权，安装前须取得上一版可校验的 deb。
 
-<p align="center">
-  <img src="docs/images/icons.png" width="49%" alt="设备图标和 Dock 应用图标各有五套预设">
-  <img src="docs/images/layout.png" width="49%" alt="顶部栏的图标排列、百分比和日期时间格式设置">
-</p>
+## 编译与验证
 
-更多细节见 [使用说明](docs/usage.md)。
+Rust 负责窗口管理、系统功能和版本更新。Windows 使用 Win32、DirectComposition、DWM 和 WebView2，Linux 使用 X11、WebKitGTK 和 D-Bus。构建时用 Node.js 24 打包原版前端，JS、CSS、着色器和许可随可执行文件分发。运行时无需安装 Node.js 或 Electron。WebView2 会创建基于 Chromium 的子进程，旧版纯原生候选的性能数据不适用于这个版本。
 
-## 从源码编译
+CI 以 Rust 1.93.0、MSVC x86/x64 和 Ubuntu 22.04 为构建环境。Windows 需要 MSVC 桌面 C++ 工具链及 Windows SDK，x86 构建还需要 NASM。Ubuntu 构建依赖为 `build-essential pkg-config libpango1.0-dev libcairo2-dev libdbus-1-dev libpulse-dev libgdk-pixbuf-2.0-dev libwebkit2gtk-4.1-dev`。
 
-准备 Windows 10/11 x64、Node.js 24 和 .NET Framework 4.8，在 PowerShell 中运行以下命令。
+```sh
+(cd frontend && npm ci --ignore-scripts && npm test && npm run build)
+node tools/check-renderer.mjs
+cargo fmt --all --check
+cargo test --locked
+cargo clippy --locked --all-targets
+cargo build --release --locked
+python3 -m unittest discover -s tools
+```
 
-~~~powershell
-git clone https://github.com/807454213/LumaDock.git
-cd LumaDock
-npm ci
-npm run native
-npm run build
-npm start
-~~~
+[验收及发布说明](docs/acceptance.md)列出实际测量方式、发布条件和仍需实机核对的项目。[原版操作说明](docs/usage.md)用于迁移对照。
 
-使用 `npm test` 运行测试，`npm run pack` 在本地打包，`npm run pack:public` 生成不含个人配置的公开 ZIP。
-
-## 隐私与开源协议
-
-配置保存在本机的 `%APPDATA%\Luma Dock\dock.json`。
-
-自有代码采用 [MIT 协议](LICENSE)，允许使用、修改和分发。玻璃组件来自 [Liquid Glass UI](https://github.com/bilalgursen/liquid-glass)，图标来源和各自的许可证见 [licenses/](licenses/)。
+自有代码采用 [MIT](LICENSE)。保留 [Liquid Glass 许可](LICENSE-liquid-glass) 和 [图标来源及许可](licenses/ICON-SOURCES.md)。天气数据由 Open-Meteo 提供。

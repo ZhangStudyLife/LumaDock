@@ -13,3 +13,6 @@ version.txt
 *.pem
 *.key
 *.user
+
+/target/
+__pycache__/
