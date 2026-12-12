@@ -1,4 +1,5 @@
 use crate::*;
+use crate::{Arc, Window};
 use paint::{rect, Icons, Op};
 use std::{
     io::{Read, Write},

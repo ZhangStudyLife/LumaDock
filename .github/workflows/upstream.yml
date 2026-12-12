@@ -1,0 +1,37 @@
+name: Track upstream releases
+on:
+  schedule:
+    - cron: '17 0 * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+  issues: write
+concurrency: upstream-release-watch
+jobs:
+  compare:
+    if: github.repository == 'ZhangStudyLife/LumaDock'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/github-script@v7
+        with:
+          script: |
+            const origin = { owner: '807454213', repo: 'LumaDock' }
+            const releases = await github.paginate(github.rest.repos.listReleases, {...origin, per_page:100})
+            const issues = await github.paginate(github.rest.issues.listForRepo, {...context.repo, state:'all', per_page:100})
+            const stable = releases.filter(r => !r.draft && !r.prerelease && /^v\d+\.\d+\.\d+$/.test(r.tag_name))
+              .sort((a,b) => a.tag_name.localeCompare(b.tag_name,'en',{numeric:true}))
+            let base = 'v0.13.5'
+            for (const release of stable) {
+              const tag = release.tag_name
+              if (tag.localeCompare(base,'en',{numeric:true}) <= 0) continue
+              const marker = '<!-- upstream-release:' + tag + ' -->'
+              if (!issues.some(i => !i.pull_request && i.body?.includes(marker))) {
+                const diff = (await github.rest.repos.compareCommitsWithBasehead({...origin,basehead:base+'...'+tag})).data
+                const commits = diff.commits.slice(0,50).map(c => '- ' + c.sha.slice(0,8) + ' ' + c.commit.message.split('\n')[0])
+                const body = [marker,'[上游正式版]('+release.html_url+') · [提交差异]('+diff.html_url+')',
+                  '## 版本变化', (release.body || '').slice(0,8000), '## 提交', ...commits,
+                  '## 适配验收','- [ ] 核对功能与配置变化','- [ ] 原生适配并通过性能验收'].join('\n').replaceAll('@','＠')
+                await github.rest.issues.create({...context.repo, title:'跟踪上游 Luma Dock '+tag, body})
+              }
+              base = tag
+            }

@@ -1,0 +1,74 @@
+name: Verified release
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'app/**'
+      - 'Cargo.*'
+      - '*.json'
+      - 'luma.png'
+      - 'performance/**'
+      - 'tools/package-deb.sh'
+  workflow_dispatch:
+permissions:
+  contents: read
+  pull-requests: read
+concurrency:
+  group: native-publication
+  cancel-in-progress: false
+jobs:
+  version:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    outputs:
+      next: ${{ steps.tag.outputs.next }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if git tag --points-at HEAD | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+            exit 0
+          fi
+          LABELS=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" --jq '.[] | select(.merged_at and .base.ref=="main") | .labels[].name')
+          export LABELS
+          echo "next=$(python3 tools/release.py version)" >> "$GITHUB_OUTPUT"
+  packages:
+    needs: version
+    if: needs.version.outputs.next != ''
+    uses: ./.github/workflows/ci.yml
+    with:
+      version: ${{ needs.version.outputs.next }}
+  acceptance:
+    needs: [version, packages]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 tools/release.py check "${{ needs.version.outputs.next }}"
+  publish:
+    needs: [version, acceptance]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+          path: packages
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.version.outputs.next }}
+        working-directory: packages
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
+          tag="v$VERSION"
+          files=("LumaDock-$VERSION-win-x86.zip" "LumaDock-$VERSION-win-x64.zip" "lumadock_${VERSION}_amd64.deb")
+          sha256sum "${files[@]}" > SHA256SUMS
+          sha256sum --check SHA256SUMS
+          gh release create "$tag" "${files[@]}" SHA256SUMS --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Luma Dock $tag" --generate-notes --draft
+          gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --latest

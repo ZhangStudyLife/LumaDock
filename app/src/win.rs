@@ -3,7 +3,7 @@ use paint::{rect, Icons, Op};
 use std::{
     cell::RefCell,
     collections::VecDeque,
-    mem::{size_of, zeroed},
+    mem::size_of,
     ptr::{null, null_mut},
     sync::atomic::AtomicUsize,
 };
@@ -86,7 +86,7 @@ unsafe extern "system" fn proc(w: HWND, m: u32, p: WPARAM, l: LPARAM) -> LRESULT
                 send(Input::Key(c.to_string()))
             }
         }
-        WM_MOUSELEAVE => {
+        0x02a3 => {
             if let Some(k) = kind {
                 send(Input::Point(k, -1., -1., -2))
             }
