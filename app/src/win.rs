@@ -659,7 +659,7 @@ impl Host {
         })
     }
     pub fn monitors(&self) -> Vec<Monitor> {
-        let mut out = vec![];
+        let mut out: Vec<Monitor> = vec![];
         unsafe {
             EnumDisplayMonitors(
                 null_mut(),

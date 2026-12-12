@@ -82,3 +82,22 @@ test('native WebView2 updates carry icons by path without resending unchanged da
   page.lumaReceive({type: 'state', data: {items: [{path: 'a', icon: 'legacy'}]}})
   assert.equal(current.items[0].icon, 'legacy')
 })
+
+import { iconPose, pointerSlot, bounceFrames } from './src/dock-motion.mjs'
+test('Dock preserves centre scale, interpolates continuously and bounces away from its edge', () => {
+  const geometry = { w: 324, h: 286, step: 62, span: 224 }
+  assert.equal(pointerSlot(geometry, 100, 280, 3), 0)
+  assert.equal(pointerSlot(geometry, 131, 280, 3), 0.5)
+  assert.equal(pointerSlot({ ...geometry, side:true, h:324 }, 10, 131, 3), 0.5)
+  assert.equal(iconPose(0,'left',52,1.7).scale, 1.7)
+  for (const side of ['left','right','bottom']) {
+    const a = iconPose(-.5,side,52,1.7)
+    const b = iconPose(.5,side,52,1.7)
+    assert.equal(a.scale,b.scale)
+    assert.ok(a.scale>1 && a.scale<1.7)
+    assert.equal(bounceFrames(side).at(-1).translate,bounceFrames(side)[0].translate)
+  }
+  assert.equal(bounceFrames('left')[1].translate, '32% 0')
+  assert.equal(bounceFrames('right')[1].translate, '-32% 0')
+  assert.equal(bounceFrames('bottom')[1].translate, '0 -32%')
+})
