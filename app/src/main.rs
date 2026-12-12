@@ -187,6 +187,8 @@ fn run() -> Result<()> {
             Input::Devices => app.refresh(),
 
             Input::Action(key) => app.web_command(&mut host, &key)?,
+            #[cfg(windows)]
+            Input::WebWarning(warning) => app.notification = Some(warning),
             Input::Web(view, data) => match bridge.dispatch(&mut app, &mut host, view, &data) {
                 Ok(true) if args.get(1).is_some_and(|v| v == "--updated") => {
                     if let Some(flag) = args.get(2) {
@@ -229,6 +231,8 @@ enum Kind {
 }
 enum Input {
     Web(String, String),
+    #[cfg(windows)]
+    WebWarning(String),
     Enter(Kind, bool),
     Wake,
     Stop,

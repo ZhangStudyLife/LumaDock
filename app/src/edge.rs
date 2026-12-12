@@ -170,13 +170,20 @@ impl Engine {
             _target: target,
             _root: root,
             inside: std::cell::Cell::new(false),
+            drop_registered: std::cell::Cell::new(false),
         });
         view.resize()?;
         view.controller.SetIsVisible(true)?;
         view.browser.Navigate(&HSTRING::from(address))?;
         VIEWS.with(|map| map.borrow_mut().insert(hwnd as usize, Rc::downgrade(&view)));
         if name == "dock" {
-            view.register_drop()?;
+            if view.register_drop().is_ok() {
+                view.drop_registered.set(true)
+            } else {
+                send(Input::WebWarning(
+                    "当前 WebView2 无法接收拖入文件，可在设置中添加快捷方式。".into(),
+                ))
+            }
         }
         Ok(view)
     }
@@ -191,6 +198,7 @@ pub(super) struct View {
     _target: IDCompositionTarget,
     _root: IDCompositionVisual,
     inside: std::cell::Cell<bool>,
+    drop_registered: std::cell::Cell<bool>,
 }
 thread_local! {static VIEWS:RefCell<HashMap<usize,std::rc::Weak<View>>>=RefCell::new(HashMap::new());}
 impl View {
@@ -299,7 +307,7 @@ impl Drop for View {
     fn drop(&mut self) {
         VIEWS.with(|m| m.borrow_mut().remove(&(self.hwnd as usize)));
         unsafe {
-            if self.name == "dock" {
+            if self.drop_registered.get() {
                 let _ = windows::Win32::System::Ole::RevokeDragDrop(Handle(self.hwnd));
             }
             let _ = self.controller.Close();

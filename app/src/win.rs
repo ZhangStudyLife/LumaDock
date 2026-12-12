@@ -24,8 +24,10 @@ const WAKE: u32 = WM_APP + 1;
 const TRAY: u32 = WM_APP + 2;
 const SHOW: u32 = WM_APP + 3;
 const BAR: u32 = WM_APP + 4;
+const FINISH_DOCK_TRANSITION: usize = 0x4c44;
 static ROOT: AtomicUsize = AtomicUsize::new(0);
 thread_local! {
+ static NEXT_CLIP:std::cell::Cell<Option<RECT>>=const{std::cell::Cell::new(None)};
     static CHANGED:RefCell<std::collections::HashSet<usize>>=RefCell::new(Default::default());
  static EVENTS:RefCell<VecDeque<Input>>=const{RefCell::new(VecDeque::new())};
  static KINDS:RefCell<HashMap<usize,Kind>>=RefCell::new(HashMap::new());
@@ -48,6 +50,12 @@ pub fn activate() -> Result<()> {
     }
     Ok(())
 }
+unsafe fn clip(hwnd: HWND, r: RECT) {
+    let region = CreateRectRgn(r.left, r.top, r.right, r.bottom);
+    if SetWindowRgn(hwnd, region, 1) == 0 {
+        DeleteObject(region);
+    }
+}
 unsafe extern "system" fn proc(w: HWND, m: u32, p: WPARAM, l: LPARAM) -> LRESULT {
     let kind = KINDS.with(|v| v.borrow().get(&(w as usize)).copied());
     if let Some(k) = kind {
@@ -59,6 +67,12 @@ unsafe extern "system" fn proc(w: HWND, m: u32, p: WPARAM, l: LPARAM) -> LRESULT
         }
     }
     match m {
+        WM_TIMER if p == FINISH_DOCK_TRANSITION && kind == Some(Kind::Dock) => {
+            KillTimer(w, p);
+            if let Some(r) = NEXT_CLIP.with(|next| next.take()) {
+                clip(w, r)
+            }
+        }
         WAKE => {}
         SHOW => send(Input::Action("settings".into())),
         WM_CLOSE => {
@@ -690,14 +704,28 @@ impl Host {
                             } else {
                                 0
                             };
-                        let region = CreateRectRgn(
-                            hit.x.floor() as i32 - grow,
-                            hit.y.floor() as i32 - grow,
-                            (hit.x + hit.w).ceil() as i32 + grow,
-                            (hit.y + hit.h).ceil() as i32 + grow,
-                        );
-                        if SetWindowRgn(hwnd, region, 1) == 0 {
-                            DeleteObject(region);
+                        let bounds = RECT {
+                            left: hit.x.floor() as i32 - grow,
+                            top: hit.y.floor() as i32 - grow,
+                            right: (hit.x + hit.w).ceil() as i32 + grow,
+                            bottom: (hit.y + hit.h).ceil() as i32 + grow,
+                        };
+                        if frame.kind == Kind::Dock {
+                            // A Win32 region clips composition as well as input. Wait for the
+                            // 110 ms hover grace + 210 ms shrink, or the 240 ms slide to finish.
+                            KillTimer(hwnd, FINISH_DOCK_TRANSITION);
+                            NEXT_CLIP.with(|next| next.set(None));
+                            let shrinking = saved.get(&Kind::Dock).is_some_and(|last| {
+                                let old = last.hits[0].0;
+                                last.area == frame.area && (old.w > hit.w || old.h > hit.h)
+                            });
+                            if shrinking && SetTimer(hwnd, FINISH_DOCK_TRANSITION, 350, None) != 0 {
+                                NEXT_CLIP.with(|next| next.set(Some(bounds)));
+                            } else {
+                                clip(hwnd, bounds)
+                            }
+                        } else {
+                            clip(hwnd, bounds)
                         }
                     }
                 }
