@@ -15,7 +15,10 @@ pub(crate) struct Painter {
 impl Painter {
     pub(crate) unsafe fn new() -> Result<Self> {
         let factory: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
+        // The optical layers already came from the GPU. A second D3D device
+        // for the small layered-window transfer retains the entire video driver.
         let props = D2D1_RENDER_TARGET_PROPERTIES {
+            r#type: D2D1_RENDER_TARGET_TYPE_SOFTWARE,
             pixelFormat: D2D1_PIXEL_FORMAT {
                 format: DXGI_FORMAT_B8G8R8A8_UNORM,
                 alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
@@ -84,15 +87,7 @@ impl Painter {
                         &props,
                     ) {
                         let alpha = (*c >> 24) as f32 / 255.;
-                        if surface.exact {
-                            t.DrawBitmap(
-                                &bitmap,
-                                Some(&boxf(r)),
-                                alpha,
-                                D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
-                                None,
-                            )
-                        } else {
+                        {
                             for (src, dst) in surface.slices(*r, *rad) {
                                 t.DrawBitmap(
                                     &bitmap,
@@ -147,7 +142,11 @@ impl Painter {
                     }
                 }
                 Op::Image(r, k, c) => {
-                    let size = Icons::size(k, r.w);
+                    let size = if k.starts_with("file:") || k.starts_with("brand:") {
+                        (96. * s.scale).ceil().clamp(96., 256.) as u32
+                    } else {
+                        Icons::size(k, r.w)
+                    };
                     let image = if k == "cover" {
                         s.artwork.as_deref().map(Vec::as_slice)
                     } else {

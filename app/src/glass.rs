@@ -16,7 +16,6 @@ pub struct Surface {
     pub w: u32,
     pub h: u32,
     pub data: Vec<u8>,
-    pub exact: bool,
 }
 impl Surface {
     fn baked(color: u32) -> Self {
@@ -39,7 +38,6 @@ impl Surface {
             w: info.width,
             h: info.height,
             data,
-            exact: false,
         }
     }
     pub fn slices(&self, r: Rect, rad: f32) -> Vec<(Rect, Rect)> {
@@ -120,12 +118,7 @@ impl Textures {
                 .as_ref()
                 .and_then(|dir| fs::read(dir.path().join(format!("glass-{color:x}.bgra"))).ok());
             match loaded {
-                Some(data) if data.len() == (w * h * 4) as usize => Surface {
-                    w,
-                    h,
-                    data,
-                    exact: false,
-                },
+                Some(data) if data.len() == (w * h * 4) as usize => Surface { w, h, data },
                 _ => Surface::baked(color),
             }
         })
@@ -358,10 +351,5 @@ unsafe fn shade(w: u32, h: u32, r: f32, color: u32, scale: f32) -> Option<Surfac
             let _ = fs::write(PathBuf::from(dir).join("renderer.txt"), gpu.as_bytes());
         }
     }
-    Some(Surface {
-        w,
-        h,
-        data,
-        exact: true,
-    })
+    Some(Surface { w, h, data })
 }
