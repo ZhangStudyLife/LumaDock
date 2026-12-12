@@ -12,6 +12,7 @@
 #include <array>
 #include "card.h"
 #include "control.h"
+#include "inspect.h"
 #include "vert.h"
 #pragma comment(lib,"d3d11.lib")
 #pragma comment(lib,"d2d1.lib")
@@ -95,7 +96,7 @@ struct GPU{
     ComPtr<ID3D11Buffer> buffer;
     ComPtr<ID3D11SamplerState> sampler;
     ComPtr<ID3D11VertexShader> vertex;
-    ComPtr<ID3D11PixelShader> plate,control;
+    ComPtr<ID3D11PixelShader> plate,control,inspect;
     ComPtr<ID3D11BlendState> opacity;
     ComPtr<ID3D11RasterizerState> raster;
     std::map<std::pair<int,int>,ComPtr<IDWriteTextFormat>> fonts;
@@ -115,6 +116,7 @@ struct GPU{
         check(dev->CreateVertexShader(vsLuma,sizeof(vsLuma),nullptr,&vertex));
         check(dev->CreatePixelShader(psCard,sizeof(psCard),nullptr,&plate));
         check(dev->CreatePixelShader(psControl,sizeof(psControl),nullptr,&control));
+        check(dev->CreatePixelShader(psInspect,sizeof(psInspect),nullptr,&inspect));
         D3D11_SAMPLER_DESC sd={};sd.Filter=D3D11_FILTER_MIN_MAG_MIP_LINEAR;
         sd.AddressU=sd.AddressV=sd.AddressW=D3D11_TEXTURE_ADDRESS_CLAMP;sd.MaxLOD=D3D11_FLOAT32_MAX;sd.ComparisonFunc=D3D11_COMPARISON_NEVER;
         check(dev->CreateSamplerState(&sd,&sampler));
@@ -222,9 +224,9 @@ struct Surface{
         ctx->PSSetConstantBuffers(0,1,g.buffer.GetAddressOf());
         for(UINT i=1;i<=4;i++)ctx->PSSetSamplers(i,1,g.sampler.GetAddressOf());
         float blend[]={alpha,alpha,alpha,alpha};
-        ctx->OMSetBlendState(g.opacity.Get(),blend,0xffffffff);
+        ctx->OMSetBlendState(shader==g.plate.Get()?g.opacity.Get():nullptr,blend,0xffffffff);
         ctx->OMSetRenderTargets(1,output.GetAddressOf(),nullptr);
-        if(shader==g.control.Get()){
+        if(shader!=g.plate.Get()){
             ID3D11ShaderResourceView* layers[]={backInput.Get(),frontInput.Get()};
             ctx->PSSetShaderResources(1,2,layers);
         }
@@ -266,6 +268,11 @@ struct Surface{
         g.ctx->ClearState();
         g.ctx->CopySubresourceRegion(back.Get(),0,0,0,0,target.Get(),0,nullptr);
         g.ctx->GenerateMips(backInput.Get());
+    }
+    void inspect(const Lens& l,const fs::path& file){
+        float u[340]={};u[0]=float(width);u[1]=float(height);l.pack(u,dpi);
+        pass(g.inspect.Get(),u,{0,0,width/dpi,height/dpi},1);
+        capture(file);
     }
     void lenses(const std::vector<Lens*>& controls){
         bool first=true;

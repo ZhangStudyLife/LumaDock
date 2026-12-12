@@ -542,6 +542,7 @@ struct App{
                 s.capture(report/("background"+ext),s.back.Get());
                 s.capture(report/("foreground"+ext),s.front.Get());
                 s.capture(report/("pre"+ext));
+                s.inspect(*drawn[0],report/("bindings"+ext));
             }
             s.lenses(drawn);
         }
@@ -763,6 +764,7 @@ struct App{
             measurements["frames"]=frames;
             measurements["iconCount"]=bitmaps.size();measurements["dpi"]=dock.dpi;
             measurements["visible"]=bool(IsWindowVisible(dock.hwnd)&&IsWindowVisible(bar.hwnd));
+            for(auto& entry:state.errors)measurements["errors"][std::to_string(int(entry.first))]=entry.second;
             measurements["timings"]=nullptr;
             std::ofstream(report/"result.json")<<measurements.dump();
             PostQuitMessage(0);

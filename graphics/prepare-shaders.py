@@ -14,3 +14,19 @@ for name in ('control','card'):
             text,n=re.subn(r'(_sampler, )'+key+r'([,)])',r'\1float2('+key+r'.x, 1.0 - '+key+r'.y)\2',text)
             assert n==1,(key,n)
     file.write_text(text)
+# Build an in-application pass for the capture-only diagnostic.
+# It independently validates the texture and constant bindings used by the lens.
+file=Path('control.hlsl')
+s=file.read_text()
+prefix=re.search(r'float2 (\w+_)uSize : packoffset',s)[1]
+cut=s.index('SPIRV_Cross_Output main(')
+Path('inspect.hlsl').write_text(s[:cut]+"""
+float4 main(float4 position:SV_Position,float2 uv:TEXCOORD0):SV_Target{
+    float4 a=uBack.Load(int3(position.xy,0));
+    float4 b=uFront.Load(int3(position.xy,0));
+    if(position.y<8)return float4(uv,1,1);
+    if(position.y<16)return float4(UuUnit,UuSize.x/500,UuSize.y/500,1);
+    if(position.y<24)return uBack.Sample(_uBack_sampler,float2(uv.x,1-uv.y));
+    return b+a*(1-b.a);
+}
+""".replace("Uu",prefix+"u"))

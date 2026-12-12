@@ -223,8 +223,8 @@ internal static class Audio
         string line;
         while ((line = Console.ReadLine()) != null) {
             try { Console.WriteLine(json.Serialize(Run(json.Deserialize<Dictionary<string,string>>(line)))); }
-            catch (Exception) {
-                Console.WriteLine(json.Serialize(new { items = new object[0], error = "无法读取音频输出，请检查 Windows 音频服务。" }));
+            catch (Exception e) {
+                Console.WriteLine(json.Serialize(new { items = new object[0], error = "无法读取音频输出，请检查 Windows 音频服务。", diagnostic=e.GetType().Name, hr=e.HResult, method=e.TargetSite.Name }));
             }
         }
     }
