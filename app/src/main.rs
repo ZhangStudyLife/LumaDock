@@ -59,6 +59,7 @@ enum Event {
     Folders(Vec<String>),
     Activity,
     Media(Value),
+    Cover(String, Vec<u8>),
 }
 #[derive(Clone)]
 struct Sender {

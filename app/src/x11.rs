@@ -73,6 +73,9 @@ pub fn toggle(w: u64, minimize: bool) {
     }
 }
 pub fn icon(path: &str, size: u32) -> Option<Vec<u8>> {
+    if let Some(data) = devices::themed(path, size) {
+        return Some(data);
+    }
     let (c, i) = x11rb::connect(None).ok()?;
     let a = Atoms::new(&c).ok()?.reply().ok()?;
     for w in prop(&c, c.setup().roots[i].root, a._NET_CLIENT_LIST) {
@@ -480,7 +483,13 @@ impl Host {
                 }
                 Op::Image(r, name, c) => {
                     let n = r.w.round() as i32;
-                    if let Some(p) = self.icons.pixels(name, n as u32, *c) {
+                    let p = if name == "cover" {
+                        s.artwork.as_deref().map(Vec::as_slice)
+                    } else {
+                        self.icons.pixels(name, n as u32, *c)
+                    };
+                    if let Some(p) = p {
+                        let n = if name == "cover" { 64 } else { n };
                         let img =
                             ImageSurface::create_for_data(p.to_vec(), Format::ARgb32, n, n, n * 4)?;
                         ctx.set_source_surface(&img, r.x.round() as f64, r.y.round() as f64)?;

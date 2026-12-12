@@ -36,6 +36,9 @@ pub struct App {
     catalog: Vec<Pin>,
     devices: Value,
     media: Value,
+    media_time: Instant,
+    artwork: Option<Arc<Vec<u8>>>,
+    seek: Option<i32>,
     next_clock: Instant,
     check: Option<Instant>,
     checking: bool,
@@ -98,6 +101,9 @@ impl App {
             catalog: vec![],
             devices: json!({}),
             media: Value::Null,
+            media_time: now,
+            artwork: None,
+            seek: None,
             next_clock: now,
             check,
             checking: false,
@@ -193,6 +199,30 @@ impl App {
             })
         });
     }
+    fn track(&self) -> String {
+        format!(
+            "{} / {} / {}",
+            self.media["artist"], self.media["title"], self.media["album"]
+        )
+    }
+    fn update_media(&mut self, v: Value) {
+        let old = self.track();
+        self.media = v;
+        self.media_time = Instant::now();
+        if self.panel == "media" && (old != self.track() || self.artwork.is_none()) {
+            self.artwork = None;
+            let tx = self.sender.clone();
+            let name = self.track();
+            let uri = self.media["cover"].as_str().unwrap_or_default().to_string();
+            std::thread::spawn(move || {
+                if let Ok(bytes) = platform::cover(&uri) {
+                    if bytes.len() == 64 * 64 * 4 {
+                        tx.send(Event::Cover(name, bytes))
+                    }
+                }
+            });
+        }
+    }
     pub fn accept(&mut self, event: Event) {
         self.dirty = true;
         match event {
@@ -204,7 +234,7 @@ impl App {
                 }
                 for (k, v) in val.as_object().into_iter().flatten() {
                     if k == "media" {
-                        self.media = v.clone()
+                        self.update_media(v.clone())
                     } else if k != "error" {
                         self.devices[k] = v.clone()
                     }
@@ -213,7 +243,12 @@ impl App {
                     self.device(&key)
                 }
             }
-            Event::Media(v) => self.media = v,
+            Event::Media(v) => self.update_media(v),
+            Event::Cover(name, bytes) => {
+                if self.panel == "media" && self.track() == name {
+                    self.artwork = Some(Arc::new(bytes))
+                }
+            }
             Event::Notice(s) => self.status = s,
             Event::Weather(v) => {
                 if v["date"] == self.date.to_string() && v["city"] == self.cfg.prefs["weatherCity"]
@@ -382,6 +417,8 @@ impl App {
         self.input.clear();
         self.scroll = 0;
         self.catalog.clear();
+        self.artwork = None;
+        self.seek = None;
         self.drag = None;
         self.dirty = true;
     }
@@ -543,7 +580,12 @@ impl App {
                 hit.filter(|(_, key)| key.starts_with("slider:") && self.drag.is_some())
             {
                 let v = (((x - r.x) / r.w).clamp(0., 1.) * 100.).round() as i32;
-                self.device(&format!("set:{}:{v}", &key[7..]))
+                if key == "slider:media" {
+                    self.seek = Some(v);
+                    self.dirty = true
+                } else {
+                    self.device(&format!("set:{}:{v}", &key[7..]))
+                }
             }
         }
         if b != 2 {
@@ -552,6 +594,12 @@ impl App {
         let Some((from, start, _)) = self.drag.take() else {
             return;
         };
+        if from == "slider:media" {
+            if let Some(v) = self.seek.take() {
+                self.device(&format!("set:media:{v}"))
+            }
+            return;
+        }
         self.anchor = (s.area.x + x) / s.scale;
         if let Some(src) = from.strip_prefix("bar:") {
             if (start - x).abs() > 5. && y >= 0. && y < s.area.h {
@@ -1100,7 +1148,8 @@ impl App {
                         + 9.)
                         .min(200.)
                 };
-                let w = iw + tw;
+                let extra = if key == "media" { 84. } else { 0. };
+                let w = iw + tw + extra;
                 let centered = key == "calendar" && p.on("centerClock");
                 let mut x = if centered {
                     (width - w) / 2.
@@ -1139,6 +1188,27 @@ impl App {
                     s.text(rect(x + iw, 0., tw, 39.), label, 13., color)
                 }
                 s.hit(rect(x - gap / 2., 0., w + gap, 39.), format!("bar:{key}"));
+                if key == "media" {
+                    for (i, (label, op)) in [
+                        ("◀", "previous"),
+                        (
+                            if self.media["playing"] == true {
+                                "Ⅱ"
+                            } else {
+                                "▶"
+                            },
+                            "play",
+                        ),
+                        ("▶|", "next"),
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
+                        let r = rect(x + iw + tw + i as f32 * 28., 0., 28., 39.);
+                        s.text(r, label, 12., color);
+                        s.hit(r, format!("device:{op}"));
+                    }
+                }
             }
         }
     }
@@ -1595,15 +1665,64 @@ impl App {
                 }
             }
             "media" => {
-                buttons!((self.media["title"].as_str().unwrap_or("暂无播放"), ""));
-                buttons!((self.media["artist"].as_str().unwrap_or(""), ""));
-                buttons!(
-                    ("上一首", "device:previous"),
-                    ("播放 / 暂停", "device:play"),
-                    ("下一首", "device:next")
+                if self.artwork.is_some() {
+                    s.artwork = self.artwork.clone();
+                    s.icon(rect(18., 50., 64., 64.), "cover".to_owned(), WHITE)
+                }
+                s.text(
+                    rect(86., 48., 300., 29.),
+                    self.media["title"].as_str().unwrap_or("暂无播放"),
+                    15.,
+                    INK,
                 );
+                s.text(
+                    rect(86., 77., 300., 29.),
+                    format!(
+                        "{}   {}",
+                        self.media["artist"].as_str().unwrap_or(""),
+                        self.media["album"].as_str().unwrap_or("")
+                    ),
+                    12.,
+                    INK,
+                );
+
+                for (i, (label, op)) in [
+                    ("上一首", "previous"),
+                    ("播放 / 暂停", "play"),
+                    ("下一首", "next"),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    s.button(
+                        rect(16. + i as f32 * 125., 124., 117., 32.),
+                        label,
+                        format!("device:{op}"),
+                        false,
+                    )
+                }
                 if let Some(duration) = self.media["duration"].as_f64().filter(|v| *v > 0.) {
-                    let pos = self.media["position"].as_f64().unwrap_or(0.);
+                    let elapsed = if self.media["playing"] == true {
+                        self.media_time.elapsed().as_secs_f64()
+                    } else {
+                        0.
+                    };
+                    let pos = self
+                        .seek
+                        .map(|pc| duration * pc as f64 / 100.)
+                        .unwrap_or(self.media["position"].as_f64().unwrap_or(0.) + elapsed);
+                    s.text(
+                        rect(16., 196., 370., 25.),
+                        format!(
+                            "{:02}:{:02}  /  {:02}:{:02}",
+                            pos as u64 / 60,
+                            pos as u64 % 60,
+                            duration as u64 / 60,
+                            duration as u64 % 60
+                        ),
+                        12.,
+                        INK,
+                    );
                     let r = rect(20., 177., 360., 18.);
                     s.block(r, 8., WHITE);
                     s.block(

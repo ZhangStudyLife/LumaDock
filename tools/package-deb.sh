@@ -15,7 +15,7 @@ Section: x11
 Priority: optional
 Architecture: amd64
 Maintainer: ZhangStudyLife <174326754+ZhangStudyLife@users.noreply.github.com>
-Depends: libc6 (>= 2.35), libgcc-s1, libdbus-1-3, libpulse0, libpangocairo-1.0-0, libpango-1.0-0, libcairo2, libglib2.0-0, libx11-6, pulseaudio-utils, xdg-utils, libglib2.0-bin, pkexec | policykit-1
+Depends: libc6 (>= 2.35), libgcc-s1, libdbus-1-3, libpulse0, libgdk-pixbuf-2.0-0, libpangocairo-1.0-0, libpango-1.0-0, libcairo2, libglib2.0-0, libx11-6, pulseaudio-utils, xdg-utils, libglib2.0-bin, pkexec | policykit-1
 Recommends: playerctl, network-manager, bluez, brightnessctl, ddcutil, power-profiles-daemon, zenity, wmctrl, gnome-screenshot, gnome-calculator, libnotify-bin
 Description: Luma Dock for X11
  Native desktop dock and top panel for Ubuntu.

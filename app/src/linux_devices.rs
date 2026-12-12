@@ -207,7 +207,7 @@ fn media() -> Result<Value> {
         &[
             "metadata",
             "--format",
-            "{{title}}\n{{artist}}\n{{mpris:length}}\n{{position}}\n{{mpris:artUrl}}",
+            "{{title}}\n{{artist}}\n{{mpris:length}}\n{{position}}\n{{mpris:artUrl}}\n{{status}}\n{{album}}",
         ],
     )?;
     let mut lines = data.lines();
@@ -217,7 +217,7 @@ fn media() -> Result<Value> {
     let duration = number(lines.next());
     let pos = number(lines.next());
     Ok(
-        json!({"title":title,"artist":artist,"duration":duration,"position":pos,"cover":lines.next()}),
+        json!({"title":title,"artist":artist,"duration":duration,"position":pos,"cover":lines.next(),"playing":lines.next()==Some("Playing"),"album":lines.next()}),
     )
 }
 static INHIBIT: Mutex<Option<dbus::arg::OwnedFd>> = Mutex::new(None);
@@ -518,4 +518,107 @@ pub fn device(cmd: &str) -> Result<Value> {
         out["media"] = media().unwrap_or_default()
     }
     Ok(out)
+}
+
+// Decode local theme assets and MPRIS file artwork using the system image loaders.
+#[link(name = "gdk_pixbuf-2.0")]
+extern "C" {
+    fn gdk_pixbuf_new_from_file_at_scale(
+        path: *const libc::c_char,
+        w: i32,
+        h: i32,
+        keep: i32,
+        error: *mut *mut libc::c_void,
+    ) -> *mut libc::c_void;
+    fn gdk_pixbuf_get_rowstride(p: *mut libc::c_void) -> i32;
+    fn gdk_pixbuf_get_n_channels(p: *mut libc::c_void) -> i32;
+    fn gdk_pixbuf_get_pixels(p: *mut libc::c_void) -> *const u8;
+    fn g_object_unref(p: *mut libc::c_void);
+}
+pub(super) fn raster(path: &Path, size: u32) -> Option<Vec<u8>> {
+    use std::os::unix::ffi::OsStrExt;
+    let path = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
+    unsafe {
+        let raw = gdk_pixbuf_new_from_file_at_scale(
+            path.as_ptr(),
+            size as i32,
+            size as i32,
+            0,
+            std::ptr::null_mut(),
+        );
+        if raw.is_null() {
+            return None;
+        }
+        let mut data = Vec::with_capacity(size as usize * size as usize * 4);
+        let stride = gdk_pixbuf_get_rowstride(raw) as usize;
+        let channels = gdk_pixbuf_get_n_channels(raw) as usize;
+        let src = gdk_pixbuf_get_pixels(raw);
+        for y in 0..size as usize {
+            let row = std::slice::from_raw_parts(src.add(y * stride), channels * size as usize);
+            for v in row.chunks_exact(channels) {
+                let a = v.get(3).copied().unwrap_or(255);
+                for b in [v[2], v[1], v[0]] {
+                    data.push((b as u16 * a as u16 / 255) as u8)
+                }
+                data.push(a)
+            }
+        }
+        g_object_unref(raw);
+        Some(data)
+    }
+}
+pub fn cover(uri: &str) -> Result<Vec<u8>> {
+    let (path, host) = pangocairo::glib::filename_from_uri(uri)?;
+    if host.is_some() {
+        return Err("仅支持本机媒体封面".into());
+    }
+    raster(&path, 64).ok_or("无法解码封面".into())
+}
+pub(super) fn themed(path: &str, size: u32) -> Option<Vec<u8>> {
+    let file = Path::new(path);
+    let name = file.file_stem()?.to_str()?;
+    let name = if file.is_dir() { "folder" } else { name };
+    let dir = if file.is_dir() { "places" } else { "apps" };
+    if file
+        .extension()
+        .is_some_and(|e| matches!(e.to_str(), Some("svg" | "png" | "xpm")))
+        && file.is_absolute()
+    {
+        return raster(file, size);
+    }
+    let app = if file.extension().is_some_and(|e| e == "desktop") {
+        file.to_owned()
+    } else {
+        PathBuf::from(format!("/usr/share/applications/{name}.desktop"))
+    };
+    let desktop = fs::read_to_string(&app).unwrap_or_default();
+    let id = desktop
+        .lines()
+        .find_map(|l| l.strip_prefix("Icon="))
+        .unwrap_or(name);
+    if id.starts_with('/') {
+        return raster(Path::new(id), size);
+    }
+    for theme in ["Yaru", "Adwaita", "hicolor"] {
+        for dimension in [
+            "scalable", "64x64", "96x96", "128x128", "48x48", "256x256", "32x32",
+        ] {
+            let ext = if dimension == "scalable" {
+                "svg"
+            } else {
+                "png"
+            };
+            let p = PathBuf::from(format!(
+                "/usr/share/icons/{theme}/{dimension}/{dir}/{id}.{ext}"
+            ));
+            if p.is_file() {
+                return raster(&p, size);
+            }
+        }
+    }
+    let p = PathBuf::from(format!("/usr/share/pixmaps/{id}.png"));
+    if p.is_file() {
+        return raster(&p, size);
+    }
+    None
 }

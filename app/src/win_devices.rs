@@ -291,8 +291,9 @@ fn media(cmd: &str) -> Result<Value> {
         }
     }
     let props = session.TryGetMediaPropertiesAsync()?.join()?;
+    let playing=session.GetPlaybackInfo()?.PlaybackStatus()?==windows::Media::Control::GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing;
     Ok(
-        json!({"title":props.Title()?.to_string(),"artist":props.Artist()?.to_string(),"position":pos as f64/1e7,"duration":dur as f64/1e7}),
+        json!({"playing":playing,"album":props.AlbumTitle()?.to_string(),"title":props.Title()?.to_string(),"artist":props.Artist()?.to_string(),"position":pos as f64/1e7,"duration":dur as f64/1e7}),
     )
 }
 pub fn subscribe(tx: Sender) {
@@ -554,4 +555,28 @@ pub fn keep_awake(on: bool) -> Result<()> {
         return Err("无法设置屏幕常亮".into());
     }
     Ok(())
+}
+
+pub fn cover(_source: &str) -> Result<Vec<u8>> {
+    use windows::Graphics::Imaging::*;
+    let props = Sessions::RequestAsync()?
+        .join()?
+        .GetCurrentSession()?
+        .TryGetMediaPropertiesAsync()?
+        .join()?;
+    let stream = props.Thumbnail()?.OpenReadAsync()?.join()?;
+    let decoder = BitmapDecoder::CreateAsync(&stream)?.join()?;
+    let transform = BitmapTransform::new()?;
+    transform.SetScaledWidth(64)?;
+    transform.SetScaledHeight(64)?;
+    let data = decoder
+        .GetPixelDataTransformedAsync(
+            BitmapPixelFormat::Bgra8,
+            BitmapAlphaMode::Premultiplied,
+            &transform,
+            ExifOrientationMode::IgnoreExifOrientation,
+            ColorManagementMode::DoNotColorManage,
+        )?
+        .join()?;
+    Ok(data.DetachPixelData()?.to_vec())
 }

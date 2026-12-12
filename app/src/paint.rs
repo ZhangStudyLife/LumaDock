@@ -34,6 +34,7 @@ pub struct Scene {
     pub ops: Vec<Op>,
     pub hits: Vec<(Rect, String)>,
     pub thumb: Option<u64>,
+    pub artwork: Option<Arc<Vec<u8>>>,
 }
 pub const WHITE: u32 = 0xfff7fbff;
 pub const INK: u32 = 0xff142438;
@@ -47,6 +48,7 @@ impl Scene {
             ops: vec![],
             hits: vec![],
             thumb: None,
+            artwork: None,
         }
     }
     pub fn block(&mut self, r: Rect, radius: f32, color: u32) {
