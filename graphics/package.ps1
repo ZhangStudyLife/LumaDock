@@ -7,7 +7,7 @@ python graphics/adapt-services.py "$stage/native"
 if($LASTEXITCODE){throw 'Service adapter failed'}
 $compiler=Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 $handlers=Get-ChildItem -LiteralPath "$stage/native" -Filter '*.service.cs'|Select-Object -ExpandProperty FullName
-& $compiler /nologo /target:exe /platform:x64 /optimize+ /codepage:65001 /main:DeviceHub /reference:System.Management.dll /reference:System.Web.Extensions.dll /reference:System.Runtime.dll /reference:System.Runtime.WindowsRuntime.dll /reference:System.Runtime.InteropServices.WindowsRuntime.dll "/reference:$env:WINDIR\System32\WinMetadata\Windows.Devices.winmd" "/reference:$env:WINDIR\System32\WinMetadata\Windows.Foundation.winmd" /out:portable/native/DeviceHub.exe graphics/DeviceHub.cs $handlers
+& $compiler /nologo /target:exe /platform:x64 /optimize+ /codepage:65001 /main:DeviceHub /reference:System.Management.dll /reference:System.Web.Extensions.dll /reference:System.Runtime.dll /reference:System.Runtime.WindowsRuntime.dll /reference:System.Runtime.InteropServices.WindowsRuntime.dll "/reference:$env:WINDIR\System32\WinMetadata\Windows.Devices.winmd" "/reference:$env:WINDIR\System32\WinMetadata\Windows.Foundation.winmd" "/out:$PWD\portable\native\DeviceHub.exe" "$PSScriptRoot\DeviceHub.cs" $handlers
 if($LASTEXITCODE){throw 'DeviceHub failed'}
 Copy-Item -LiteralPath LumaDock.exe,visual.json,json-license.txt,LICENSE,LICENSE-liquid-glass -Destination portable
 Copy-Item -LiteralPath licenses -Recurse -Destination portable
