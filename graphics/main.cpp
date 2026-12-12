@@ -1324,8 +1324,10 @@ struct App
         if (selected >= 100)
         {
             closePanel();
+            reserve(false);
             this->selected = monitors.at(selected - 100);
             monitor();
+            reserve(state.prefs.value("top", true));
             rebuild();
         }
         else if (selected == 4)
@@ -1354,7 +1356,7 @@ struct App
                     hidden = false;
                     rects();
                 }
-                if (v.kind == Bar && tucked && !full)
+                if (v.kind == Bar && tucked && (!full || test))
                     SetTimer(bar.hwnd, 6, 400, nullptr);
             }
             if (v.kind == Dock)
@@ -1483,6 +1485,13 @@ struct App
         else if (!c->superseded(key))
         {
             bool changed = state.apply(r.service, r.data);
+            if (r.service == Service::wireless && key == "list" && !test && mode == "wifi" &&
+                state.errors[Service::wireless].empty() &&
+                std::all_of(state.networks.begin(), state.networks.end(),
+                            [](const json &n) { return n.value("connected", false); }))
+            {
+                request(Service::wireless, R"({"action":"scan"})", "scan");
+            }
             if (r.service == Service::windows)
             {
                 auto hwnd = std::to_string(uintptr_t(GetForegroundWindow()));
@@ -1525,16 +1534,69 @@ struct App
         }
         c->complete(base);
     }
+    void reserve(bool enabled)
+    {
+        if (test)
+            return;
+        APPBARDATA ab{sizeof(ab)};
+        ab.hWnd = bar.hwnd;
+        ab.uCallbackMessage = WM_APP + 47;
+        if (!enabled)
+        {
+            if (registered)
+                SHAppBarMessage(ABM_REMOVE, &ab);
+            registered = false;
+            return;
+        }
+        if (!registered)
+            registered = SHAppBarMessage(ABM_NEW, &ab) != 0;
+        if (!registered)
+            return;
+        ab.uEdge = ABE_TOP;
+        ab.rc = screen.rcMonitor;
+        ab.rc.bottom = ab.rc.top + lroundf(39 * dock.dpi);
+        SHAppBarMessage(ABM_QUERYPOS, &ab);
+        ab.rc.bottom = ab.rc.top + lroundf(39 * dock.dpi);
+        SHAppBarMessage(ABM_SETPOS, &ab);
+        screen.rcWork.top = std::max(screen.rcWork.top, ab.rc.bottom);
+    }
     void time()
     {
         SYSTEMTIME t;
         GetLocalTime(&t);
-        wchar_t text[80]{};
-        swprintf_s(text, L"%d月%d日 周%c  %02d:%02d", t.wMonth, t.wDay, L"日一二三四五六"[t.wDayOfWeek],
-                   t.wHour, t.wMinute);
-        clockText = text;
+        auto two = [](int n) { return (n < 10 ? L"0" : L"") + std::to_wstring(n); };
+        auto &p = state.prefs;
+        auto type = p.value("dateFormat", "short");
+        auto year = std::to_wstring(t.wYear), month = std::to_wstring(t.wMonth),
+             day = std::to_wstring(t.wDay);
+        std::wstring date;
+        if (type == "iso")
+            date = year + L"-" + two(t.wMonth) + L"-" + two(t.wDay);
+        else if (type == "slash")
+            date = year + L"/" + two(t.wMonth) + L"/" + two(t.wDay);
+        else if (type == "md")
+            date = two(t.wMonth) + L"/" + two(t.wDay);
+        else if (type != "none")
+            date = (type == "long" ? year + L"年" : L"") + month + L"月" + day + L"日";
+        if (p.value("showWeekday", true))
+            date += std::wstring(L" 周") + L"日一二三四五六"[t.wDayOfWeek];
+        bool twelve = p.value("timeFormat", "24") == "12";
+        auto hours = twelve ? std::wstring(t.wHour < 12 ? L"上午 " : L"下午 ") +
+                                  std::to_wstring(t.wHour % 12 ? t.wHour % 12 : 12)
+                            : two(t.wHour);
+        bool seconds = p.value("showSeconds", false);
+        clockText = date + L"  " + hours + L":" + two(t.wMinute) + (seconds ? L":" + two(t.wSecond) : L"");
         bar.dirty = true;
-        SetTimer(bar.hwnd, 3, 60000 - t.wSecond * 1000 - t.wMilliseconds, nullptr);
+        SetTimer(bar.hwnd, 3, (seconds ? 1000 : 60000 - t.wSecond * 1000) - t.wMilliseconds, nullptr);
+    }
+    void verifyEdge()
+    {
+        // A user's fullscreen application must never be changed by this test.
+        // Exercise the same edge entry path used by a pointer in the real window.
+        if (hidden || !dock.inside)
+            pointer(dock, WM_MOUSEMOVE, dock.w / 2, dock.h / 2);
+        if (tucked || !bar.inside)
+            pointer(bar, WM_MOUSEMOVE, bar.w / 2, 1);
     }
     void verify()
     {
@@ -1550,8 +1612,16 @@ struct App
         };
         if (phase == 0)
             mark("startup");
+        if (phase == 2)
+        {
+            measurements["initiallyTucked"] = tucked;
+            measurements["initiallyHidden"] = hidden;
+            verifyEdge();
+        }
         if (phase == 4)
         {
+            measurements["dockHeight"] = dock.h;
+            measurements["barHeight"] = bar.h;
             mark("idle");
             capture(dock, "dock");
             capture(bar, "bar");
@@ -1559,7 +1629,14 @@ struct App
         if (phase == 20)
         {
             mark("hover");
-            artPosition(std::min(2, int(tiles.size()) - 1));
+            int i = std::min(2, int(tiles.size()) - 1);
+            for (auto hit : dock.hits)
+                if (hit.command == "item" && hit.id == std::to_string(i))
+                {
+                    pointer(dock, WM_MOUSEMOVE, hit.rect.x + hit.rect.w / 2, hit.rect.y + hit.rect.h / 2);
+                    measurements["hoverHit"] = hover == i;
+                    break;
+                }
             SetTimer(dock.hwnd, 10, 290, nullptr);
         }
         if (phase == 21)
@@ -1639,10 +1716,11 @@ struct App
             measurements["networks"] = state.networks.size();
             measurements["wifiError"] = state.errors[Service::wireless];
             measurements["anchorBefore"] = panel.x;
-            capture(panel, "wifi");
             pointer(panel, WM_LBUTTONDOWN, 273, 35);
             pointer(panel, WM_LBUTTONUP, 273, 35);
         }
+        if (phase == 46)
+            capture(panel, "wifi");
         if (phase == 47)
         {
             measurements["anchorAfter"] = panel.x;
@@ -1702,6 +1780,11 @@ struct App
             SetTimer(dock.hwnd, 4, 150, nullptr);
             return 0;
         }
+        if (m == WM_APP + 47 && wp == ABN_POSCHANGED)
+        {
+            SetTimer(dock.hwnd, 4, 150, nullptr);
+            return 0;
+        }
         if (m == WM_TIMER)
         {
             if (wp == 1 && test)
@@ -1747,7 +1830,7 @@ struct App
             if (wp == 6)
             {
                 KillTimer(w, 6);
-                if (bar.inside && !full)
+                if (bar.inside && (!full || test))
                 {
                     tucked = false;
                     rects();
@@ -1910,6 +1993,7 @@ struct App
         resolver = std::make_unique<Resolver>(dock.hwnd);
         start = lastFrame = GetTickCount64();
         monitor();
+        reserve(state.prefs.value("top", true));
         rebuild();
         time();
         read(Service::windows);
@@ -1931,6 +2015,7 @@ struct App
             if (msg.message == animate && framePending)
                 DwmFlush();
         }
+        reserve(false);
         forgetPreview();
         channels.clear();
         bus.reset();
