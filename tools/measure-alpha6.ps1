@@ -34,7 +34,6 @@ $meta=@{soak=[bool]$Soak;panelOnly=[bool]$PanelOnly;capture=[bool]$Render;kind=$
 if(Test-Path "$bin\resources\app\main.cjs"){
   $meta.main=(Get-FileHash "$bin\resources\app\main.cjs").Hash
 }
-$meta|ConvertTo-Json|Set-Content "$Result\metadata.json"
 $watch=[Diagnostics.Stopwatch]::StartNew()
 $rows=[Collections.Generic.List[object]]::new()
 $arguments=@('--audit-readonly')
@@ -43,6 +42,8 @@ $timeout=if($Soak){810}else{118}
 if($PanelOnly){$arguments+='--audit-panel'}
 if($Render){$arguments+='--audit-render'}
 $process=Start-Process -FilePath $exe -WorkingDirectory $bin -ArgumentList $arguments -PassThru -WindowStyle Hidden
+$meta.pid=$process.Id
+$meta|ConvertTo-Json|Set-Content "$Result\metadata.json"
 $last=''
 $profile=$null
 try {
@@ -56,10 +57,20 @@ try {
     }
     $all=Get-CimInstance Win32_PerfRawData_PerfProc_Process -Property Name,IDProcess,CreatingProcessID,ElapsedTime,WorkingSetPrivate,WorkingSet,PrivateBytes,PercentUserTime,PercentPrivilegedTime
     $tree=[Collections.Generic.HashSet[int]]::new()
+    # A recycled PID may be recorded as the original parent of old system processes.
+    # Require a monotonic start time on every edge before expanding the tree.
+    $birth=@{}
+    foreach($row in $all){$birth[[int]$row.IDProcess]=[uint64]$row.ElapsedTime}
+    if(!$birth.ContainsKey($process.Id) -or $process.HasExited){break}
     [void]$tree.Add($process.Id)
     do {
       $before=$tree.Count
-      foreach($row in $all){if($tree.Contains($row.CreatingProcessID)){[void]$tree.Add($row.IDProcess)}}
+      foreach($row in $all){
+        $parent=[int]$row.CreatingProcessID
+        if($tree.Contains($parent) -and $row.ElapsedTime -ge $birth[$parent]){
+          [void]$tree.Add($row.IDProcess)
+        }
+      }
     }while($tree.Count -gt $before)
     $procs=@($all|Where-Object {$tree.Contains($_.IDProcess)}|Select-Object Name,IDProcess,CreatingProcessID,ElapsedTime,WorkingSetPrivate,WorkingSet,PrivateBytes,PercentUserTime,PercentPrivilegedTime)
     if(!$procs.Count){break}

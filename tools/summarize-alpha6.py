@@ -4,12 +4,40 @@ from pathlib import Path
 from collections import defaultdict
 from statistics import mean
 
+def scoped(rows):
+    """Reject false descendants of recycled parent IDs, including their GPU counters."""
+    first={p['IDProcess']:p for p in rows[0]['processes']}
+    roots=[p for p in first.values() if p['CreatingProcessID'] not in first]
+    if len(roots)!=1:
+        raise ValueError('No unique application root')
+    root=roots[0]
+    result=[]
+    for row in rows:
+        by_id={p['IDProcess']:p for p in row['processes']}
+        current=by_id.get(root['IDProcess'])
+        if not current or current['ElapsedTime']!=root['ElapsedTime']:
+            raise ValueError('Application exited or PID was recycled')
+        included={root['IDProcess']}
+        while True:
+            before=len(included)
+            for child in by_id.values():
+                parent=child['CreatingProcessID']
+                if parent in included and child['ElapsedTime']>=by_id[parent]['ElapsedTime']:
+                    included.add(child['IDProcess'])
+            if len(included)==before:
+                break
+        sample=dict(row,processes=[p for pid,p in by_id.items() if pid in included])
+        for field in ('engines','gpuMemory'):
+            sample[field]=[v for v in row[field] if int(v['Name'].split('_')[1]) in included]
+        result.append(sample)
+    return result
+
 def aggregate(rows):
     cpu=[0,0]
     previous={}
     engines={}
     totals=[]
-    for row in rows:
+    for row in scoped(rows):
         for proc in row['processes']:
             key=(proc['IDProcess'],proc['ElapsedTime'])
             current=(proc['PercentUserTime'],proc['PercentPrivilegedTime'])
