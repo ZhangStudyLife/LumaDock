@@ -419,3 +419,45 @@ unsafe fn shade(w: u32, h: u32, r: f32, color: u32, scale: f32) -> Option<Surfac
     }
     Some(Surface { w, h, data })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn main_body(shader: &str) -> String {
+        shader
+            .split_once("void main()")
+            .unwrap()
+            .1
+            .split('`')
+            .next()
+            .unwrap()
+            .split_whitespace()
+            .collect()
+    }
+    #[test]
+    fn optical_equations_match_upstream() {
+        for (source, port) in [
+            (
+                include_str!("../../frontend/src/components/liquid-glass/engine.ts"),
+                include_str!("../glass/card.frag"),
+            ),
+            (
+                include_str!(
+                    "../../frontend/src/components/liquid-glass/controls/glass/runtime.ts"
+                ),
+                include_str!("../glass/control.frag"),
+            ),
+        ] {
+            let fragment = source.split_once("const FRAGMENT = ").unwrap().1;
+            assert_eq!(main_body(fragment), main_body(port));
+        }
+    }
+    #[test]
+    fn fallback_surfaces_have_transparent_edges_and_a_solid_center() {
+        for (key, _, _, _) in CARDS {
+            let image = Surface::baked(key);
+            assert!(image.data[3] < 50);
+            assert!(image.data[((image.h / 2 * image.w + image.w / 2) * 4 + 3) as usize] > 240);
+        }
+    }
+}

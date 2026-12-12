@@ -4,7 +4,15 @@ Luma Dock 是带透明顶部栏的原生桌面 Dock。界面和动效沿用原�
 
 **当前为 Rust 移植开发版。** 正式发行前需要通过功能对照、性能和回退验收。构建中的 1.0.0 是候选版本号。测试包在 [Native CI](https://github.com/ZhangStudyLife/LumaDock/actions/workflows/ci.yml) 的成功构建下，正式版以[本仓库 Releases](https://github.com/ZhangStudyLife/LumaDock/releases) 为准。
 
-## 安装和迁移
+## Alpha 4 GPU 试用版
+
+在开发分支构建时使用 `cargo build --locked --release --features native-gpu`。Windows 版使用 WGL，Ubuntu X11 版使用 EGL，Linux 开发环境另需 `libegl-dev libgl-dev`。仓库同时保留默认的 Alpha 3 WebView 实现供外观对照。
+
+原生版通过短时图形进程执行移植的 Liquid Glass 卡片和控件 GLSL，生成预乘透明纹理。显卡不支持所需的 OpenGL 版本时使用预先生成的纹理。Windows 由 GDI+ 和分层窗口完成后续合成，Linux 使用 Cairo 与 XRender。常驻进程不会创建网页视图。玻璃材质复用了原有着色计算，面板布局及动画改为 Rust 实现，未完成逐像素对照。光照贴图在启动时生成，动态折射及网页控件行为有差异。冷启动资源应单独统计。
+
+Windows 内部测试使用 `tools/measure-native.ps1`，传入 `-Binary`、`-SHA256`、`-Seconds 600 -Rounds 3`。每轮使用独立配置目录和隐藏渲染表面。只调用程序内部的按钮命中和绘制逻辑，不占用桌面工作区，不注册托盘或系统快捷键。它不能验证真实桌面的窗口切换、合成器延迟和外部输入。测试结果不得替代正式发布的同机对照和功能验收。
+
+## 默认版安装和迁移
 
 | 平台 | 包 | 使用方式 |
 | --- | --- | --- |
