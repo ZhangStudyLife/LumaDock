@@ -48,6 +48,11 @@ jobs:
         with:
           name: reference-app
           path: reference-app.zip
+      - uses: actions/upload-artifact@v4
+        if: github.ref == 'refs/heads/refactor/alpha6'
+        with:
+          name: device-probes
+          path: devices.zip
   build:
     strategy:
       fail-fast: false

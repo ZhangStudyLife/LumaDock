@@ -26,8 +26,13 @@ fn main() {
         let compiler = Path::new(&env::var_os("SystemRoot").unwrap())
             .join("Microsoft.NET/Framework/v4.0.30319/csc.exe");
         for helper in ["Audio", "Displays"] {
-            let source = format!("../windows/native/{helper}.cs");
-            println!("cargo:rerun-if-changed={source}");
+            let source = Path::new(&env::var_os("CARGO_MANIFEST_DIR").unwrap())
+                .parent()
+                .unwrap()
+                .join("windows")
+                .join("native")
+                .join(format!("{helper}.cs"));
+            println!("cargo:rerun-if-changed={}", source.display());
             let out = Path::new(&dir).join(format!("{helper}.exe"));
             assert!(std::process::Command::new(&compiler)
                 .args([

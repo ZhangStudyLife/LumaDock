@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <fstream>
 #include <vector>
+#include <string>
 using Microsoft::WRL::ComPtr;
 namespace fs = std::filesystem;
 void check(HRESULT result){ if(FAILED(result)) throw result; }

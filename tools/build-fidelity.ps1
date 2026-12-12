@@ -35,6 +35,9 @@ foreach($path in @($stage,$ref)){
       $out="$root/fidelity/LumaDock-$env:LUMA_VERSION-win-x64.zip"
       [IO.Compression.ZipFile]::CreateFromDirectory($packed,$out)
       Get-FileHash $out
+      New-Item -ItemType Directory "$root/readers/resources/app/native" -Force|Out-Null
+      Copy-Item native/Audio.exe,native/Controls.exe,native/Displays.exe "$root/readers/resources/app/native"
+      [IO.Compression.ZipFile]::CreateFromDirectory("$root/readers","$root/devices.zip")
     }else{
       [IO.Compression.ZipFile]::CreateFromDirectory("$packed/resources/app","$root/reference-app.zip")
     }

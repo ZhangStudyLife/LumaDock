@@ -4,6 +4,7 @@ using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 
 internal static class Audio
@@ -17,6 +18,7 @@ internal static class Audio
     interface IDevices {
         void EnumAudioEndpoints(int flow, uint mask, out IEndpoints collection);
         void GetDefaultAudioEndpoint(int flow, int role, out IDevice device);
+        void GetDevice([MarshalAs(UnmanagedType.LPWStr)]string id, out IDevice device);
     }
     [ComImport, Guid("0BD7A1BE-7A1A-44DB-8397-CC5392387B5E"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
     interface IEndpoints {
@@ -104,47 +106,57 @@ internal static class Audio
         return "音频输出";
     }
 
-    static List<Item> Read(IDevices devices)
-    {
-        string current = GetDefault(devices, Multimedia);
-        var items = new List<Item>();
-        var meters = new Dictionary<Item, IMeter>();
-        IEndpoints endpoints = null;
+    // An endpoint driver can block indefinitely on activation. A blocked
+    // meter must never prevent enumeration, selection or other endpoint reads.
+    static readonly Dictionary<string,Task<bool>> meters = new Dictionary<string,Task<bool>>();
+    static bool Playing(string id) {
+        IDevices devices=null;
+        IDevice device=null;
+        object instance=null;
         try {
-            devices.EnumAudioEndpoints(Render, Active, out endpoints);
+            devices=(IDevices)new Enumerator();
+            devices.GetDevice(id,out device);
+            var guid=typeof(IMeter).GUID;
+            device.Activate(ref guid, AllContexts, IntPtr.Zero, out instance);
+            for (int i=0; i<5; i++) {
+                if (i!=0) Thread.Sleep(15);
+                float peak;
+                ((IMeter)instance).GetPeakValue(out peak);
+                if (peak>0.0001f) return true;
+            }
+        } catch (COMException) {}
+        finally {Release(instance);Release(device);Release(devices);}
+        return false;
+    }
+    static List<Item> Read(IDevices devices) {
+        string current=GetDefault(devices,Multimedia);
+        var items=new List<Item>();
+        IEndpoints endpoints=null;
+        try {
+            devices.EnumAudioEndpoints(Render,Active,out endpoints);
             uint count;
             endpoints.GetCount(out count);
-            for (uint i = 0; i < count; ++i) {
-                IDevice device = null;
-                object meter = null;
+            for(uint i=0;i<count;++i){
+                IDevice device=null;
                 try {
-                    endpoints.Item(i, out device);
+                    endpoints.Item(i,out device);
                     string id;
                     device.GetId(out id);
-                    var item = new Item { id = id, name = FriendlyName(device), active = id == current };
-                    items.Add(item);
-                    var guid = typeof(IMeter).GUID;
-                    device.Activate(ref guid, AllContexts, IntPtr.Zero, out meter);
-                    meters.Add(item, (IMeter)meter);
-                    meter = null; // The dictionary now owns this reference.
-                } catch (COMException) { /* Device removed or driver does not expose a peak meter. */ }
-                finally { Release(meter); Release(device); }
+                    items.Add(new Item{id=id,name=FriendlyName(device),active=id==current});
+                } catch(COMException) {}
+                finally {Release(device);}
             }
-            // Sample all outputs together over several audio periods.
-            for (int sample = 0; sample < 5 && meters.Count > 0; ++sample) {
-                if (sample > 0) Thread.Sleep(15);
-                foreach (var pair in meters) {
-                    if (pair.Key.playing) continue;
-                    try {
-                        float peak;
-                        pair.Value.GetPeakValue(out peak);
-                        pair.Key.playing = peak > 0.0001f;
-                    } catch (COMException) { /* Endpoint unplugged during sampling. */ }
-                }
-            }
-        } finally {
-            foreach (var meter in meters.Values) Release(meter);
-            Release(endpoints);
+        } finally {Release(endpoints);}
+        foreach(var stale in meters.Keys.Where(key=>meters[key].IsCompleted).ToArray()) meters.Remove(stale);
+        foreach(var item in items) {
+            string id=item.id;
+            if(!meters.ContainsKey(id)) meters[id]=Task.Run(()=>Playing(id));
+        }
+        try { Task.WaitAll(items.Select(item=>(Task)meters[item.id]).ToArray(),250); }
+        catch(AggregateException) {}
+        foreach(var item in items){
+            var job=meters[item.id];
+            if(job.Status==TaskStatus.RanToCompletion) item.playing=job.Result;
         }
         // Assign duplicate labels in stable endpoint order before moving the default to the top.
         foreach (var group in items.GroupBy(x => x.name, StringComparer.OrdinalIgnoreCase).Where(g => g.Count() > 1)) {
