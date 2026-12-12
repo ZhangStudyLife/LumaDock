@@ -2,9 +2,7 @@
 //! these are only the cached pixel transfers, glyphs and hit-feedback layers.
 use super::*;
 use crate::paint::{Icons, Op};
-use resvg::tiny_skia::{
-    FilterQuality, Paint, Pattern, PixmapMut, PixmapRef, Rect as Bounds, SpreadMode, Transform,
-};
+use resvg::tiny_skia::{PixmapMut, PixmapRef};
 use std::ffi::c_void;
 type Ptr = *mut c_void;
 const PARGB: i32 = 0x000e200b;
@@ -95,27 +93,80 @@ impl Image {
     }
 }
 
-// Both buffers have the same premultiplied BGRA layout. Filtering and
-// source-over blending are channel independent, so no swizzle is needed.
+// Give each premultiplied channel a 16-bit lane so one integer multiply
+// can interpolate B, R, G and A on both x86 and x64.
+const LANES: u64 = 0x00ff_00ff_00ff_00ff;
+const HALF: u64 = 0x0080_0080_0080_0080;
+#[inline]
+fn lanes(pixel: [u8; 4]) -> u64 {
+    let bgra = u32::from_le_bytes(pixel) as u64;
+    (bgra & 0x00ff00ff) | ((bgra & 0xff00ff00) << 24)
+}
+#[inline]
+fn mix(a: u64, b: u64, t: u64) -> u64 {
+    ((a * (256 - t) + b * t + HALF) >> 8) & LANES
+}
+#[inline]
+fn over(foreground: u64, dst: &mut [u8; 4]) {
+    let alpha = foreground >> 48;
+    let mut result = foreground;
+    if alpha != 255 && dst[3] != 0 {
+        // Rounded division by 255, including transparent and opaque endpoints.
+        let product = lanes(*dst) * (255 - alpha) + HALF;
+        result += ((product + ((product >> 8) & LANES)) >> 8) & LANES;
+    }
+    *dst = (((result & 0x00ff00ff) | ((result >> 24) & 0xff00ff00)) as u32).to_le_bytes();
+}
+
 fn blit(canvas: &mut PixmapMut<'_>, source: PixmapRef<'_>, src: Rect, dst: Rect) {
-    let Some(bounds) = Bounds::from_xywh(dst.x, dst.y, dst.w, dst.h) else {
+    let width = canvas.width() as usize;
+    let height = canvas.height() as usize;
+    let stride = source.width() as usize;
+    let x0 = (dst.x.round() as usize).min(width);
+    let x1 = ((dst.x + dst.w).round() as usize).min(width);
+    let y0 = (dst.y.round() as usize).min(height);
+    let y1 = ((dst.y + dst.h).round() as usize).min(height);
+    if x0 >= x1 || y0 >= y1 {
         return;
+    }
+    let axis = |i: usize, origin: f32, offset: f32, scale: f32, len: usize| {
+        let pos = ((i as f32 + 0.5 - origin) * scale + offset - 0.5).clamp(0., (len - 1) as f32);
+        let first = pos as usize;
+        (
+            first,
+            (first + 1).min(len - 1),
+            ((pos - first as f32) * 256.) as u64,
+        )
     };
-    let sx = dst.w / src.w;
-    let sy = dst.h / src.h;
-    let transform = Transform::from_row(sx, 0., 0., sy, dst.x - src.x * sx, dst.y - src.y * sy);
-    let paint = Paint {
-        shader: Pattern::new(
-            source,
-            SpreadMode::Pad,
-            FilterQuality::Bilinear,
-            1.,
-            transform,
-        ),
-        anti_alias: false,
-        ..Default::default()
-    };
-    canvas.fill_rect(bounds, &paint, Transform::identity(), None);
+    // The horizontal sample locations are identical for all rows of a slice.
+    let columns: Vec<_> = (x0..x1)
+        .map(|x| axis(x, dst.x, src.x, src.w / dst.w, stride))
+        .collect();
+    let input = source.data().as_chunks::<4>().0;
+    let output = canvas.data_mut().as_chunks_mut::<4>().0;
+    for y in y0..y1 {
+        let (a, b, t) = axis(y, dst.y, src.y, src.h / dst.h, source.height() as usize);
+        let top = &input[a * stride..(a + 1) * stride];
+        let bottom = &input[b * stride..(b + 1) * stride];
+        let row = &mut output[y * width + x0..y * width + x1];
+        for (out, &(l, r, u)) in row.iter_mut().zip(&columns) {
+            let above = mix(lanes(top[l]), lanes(top[r]), u);
+            let below = mix(lanes(bottom[l]), lanes(bottom[r]), u);
+            over(mix(above, below, t), out);
+        }
+    }
+}
+#[test]
+fn channel_blending_has_no_carry_between_lanes() {
+    for alpha in 0..=255u8 {
+        let mut dst = [255, 97, 29, 255];
+        let src = [alpha / 2, alpha, 0, alpha];
+        let expected = std::array::from_fn::<_, 4, _>(|i| {
+            src[i] + ((dst[i] as u16 * (255 - alpha as u16) + 127) / 255) as u8
+        });
+        over(lanes(src), &mut dst);
+        assert_eq!(dst, expected);
+    }
 }
 
 #[test]
