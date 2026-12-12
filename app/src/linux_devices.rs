@@ -111,6 +111,17 @@ pub fn folders() -> Result<Vec<String>> {
     .map(String::from)
     .collect())
 }
+pub fn startup_enabled() -> Result<bool> {
+    let path = data_path()
+        .parent()
+        .unwrap()
+        .join("autostart/lumadock.desktop");
+    Ok(fs::read_to_string(path).is_ok_and(|data| {
+        !data
+            .lines()
+            .any(|v| matches!(v, "Hidden=true" | "X-GNOME-Autostart-enabled=false"))
+    }))
+}
 pub fn startup(on: bool) -> Result<()> {
     let dir = data_path().parent().unwrap().join("autostart");
     let file = dir.join("lumadock.desktop");

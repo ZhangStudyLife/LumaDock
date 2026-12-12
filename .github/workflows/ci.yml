@@ -24,7 +24,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libpango1.0-dev libcairo2-dev libdbus-1-dev libpulse-dev
+        run: python3 -m unittest discover -s tools -p 'test_*.py'
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get -o Dir::Etc::sourceparts=- -o Dir::Etc::sourcelist=/etc/apt/sources.list update
+          sudo apt-get install -y libpango1.0-dev libcairo2-dev libdbus-1-dev libpulse-dev
       - if: matrix.arch == 'win-x86'
         run: choco install nasm -y --no-progress; "C:\Program Files\NASM" >> $env:GITHUB_PATH
       - uses: dtolnay/rust-toolchain@stable
@@ -65,7 +69,9 @@ jobs:
         with:
           name: linux-amd64
       - run: |
-          sudo apt-get update
+          sources=/etc/apt/sources.list
+          if [ -f /etc/apt/sources.list.d/ubuntu.sources ]; then sources=/etc/apt/sources.list.d/ubuntu.sources; fi
+          sudo apt-get -o Dir::Etc::sourceparts=- -o Dir::Etc::sourcelist="$sources" update
           sudo apt-get install -y --no-install-recommends ./*.deb
           test "$(lumadock --version)" = "Luma Dock $LUMA_VERSION"
           sudo apt-get remove -y lumadock

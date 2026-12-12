@@ -112,7 +112,8 @@ fn run() -> Result<()> {
     if fs2::FileExt::try_lock_exclusive(&lock).is_err() {
         return platform::activate();
     }
-    let cfg = Config::load(&dir)?;
+    let mut cfg = Config::load(&dir)?;
+    cfg.prefs["autoStart"] = json!(platform::startup_enabled()?);
     let mut host = platform::Host::new()?;
     let (tx, rx) = mpsc::channel();
     let sender = Sender {
@@ -125,6 +126,9 @@ fn run() -> Result<()> {
     let mut surfaces = HashMap::new();
     platform::subscribe(sender);
     app.refresh();
+    if args.get(1).is_some_and(|v| v == "--rollback") {
+        app.notification = Some("更新未完成，已恢复到上一版".into());
+    }
     let mut startup = true;
     loop {
         while let Ok(e) = rx.try_recv() {

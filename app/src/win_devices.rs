@@ -36,7 +36,29 @@ pub fn defaults() -> Vec<Pin> {
     .collect()
 }
 pub fn pin(path: String) -> Pin {
-    Pin::from(path)
+    let mut p = Pin::from(path);
+    if p.path.to_lowercase().ends_with(".lnk") {
+        if let Ok(target) = shortcut_target(&p.path) {
+            p.extra.insert("target".into(), json!(target));
+        }
+    }
+    p
+}
+fn shortcut_target(path: &str) -> Result<String> {
+    use windows::{
+        core::{Interface, PCWSTR},
+        Win32::UI::Shell::{IShellLinkW, ShellLink},
+    };
+    unsafe {
+        let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
+        let file: IPersistFile = link.cast()?;
+        file.Load(PCWSTR(wide(path).as_ptr()), STGM_READ)?;
+        let mut target = [0u16; 4096];
+        link.GetPath(&mut target, null_mut(), 0)?;
+        Ok(String::from_utf16_lossy(&target)
+            .trim_end_matches('\0')
+            .to_string())
+    }
 }
 pub fn launch(p: &Pin) -> Result<()> {
     let args = p
@@ -61,6 +83,7 @@ pub fn launch(p: &Pin) -> Result<()> {
     Ok(())
 }
 pub fn catalog() -> Result<Vec<Pin>> {
+    unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()? };
     let mut paths = Vec::new();
     let mut dirs: Vec<_> = ["APPDATA", "ProgramData"]
         .iter()
@@ -103,6 +126,67 @@ pub fn folders() -> Result<Vec<String>> {
         }
         Ok(dirs)
     }
+}
+pub fn startup_enabled() -> Result<bool> {
+    let current = std::env::current_exe()?;
+    // Respect Task Manager even when dock.json predates a user disabling startup.
+    for name in ["LumaDock.Desktop", "electron.app.Electron"] {
+        let mut path = vec![0u16; 32768];
+        let mut n = (path.len() * 2) as u32;
+        let ok = unsafe {
+            RegGetValueW(
+                HKEY_CURRENT_USER,
+                wide(r"Software\Microsoft\Windows\CurrentVersion\Run").as_ptr(),
+                wide(name).as_ptr(),
+                RRF_RT_REG_SZ,
+                null_mut(),
+                path.as_mut_ptr().cast(),
+                &mut n,
+            )
+        };
+        if ok != 0 {
+            continue;
+        }
+        let raw = String::from_utf16_lossy(&path[..n as usize / 2]);
+        let path = Path::new(raw.trim_end_matches('\0').trim_matches('"'));
+        if !path
+            .file_name()
+            .is_some_and(|v| v.eq_ignore_ascii_case("LumaDock.exe"))
+        {
+            continue;
+        }
+        let mut bytes = [0u8; 32];
+        let mut count = bytes.len() as u32;
+        let status = unsafe {
+            RegGetValueW(
+                HKEY_CURRENT_USER,
+                wide(r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run")
+                    .as_ptr(),
+                wide(name).as_ptr(),
+                RRF_RT_REG_BINARY,
+                null_mut(),
+                bytes.as_mut_ptr().cast(),
+                &mut count,
+            )
+        };
+        if status == 0 && bytes[0] & 1 != 0 {
+            return Ok(false);
+        }
+        if path != current || name != "LumaDock.Desktop" {
+            startup(true)?;
+        }
+        if name == "electron.app.Electron" {
+            unsafe {
+                RegDeleteKeyValueW(
+                    HKEY_CURRENT_USER,
+                    wide(r"Software\Microsoft\Windows\CurrentVersion\Run").as_ptr(),
+                    wide(name).as_ptr(),
+                );
+            }
+        }
+        return Ok(true);
+    }
+    Ok(false)
 }
 pub fn startup(on: bool) -> Result<()> {
     unsafe {

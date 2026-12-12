@@ -17,12 +17,15 @@ pub fn cities(term: &str) -> Result<Event> {
         .body_mut()
         .read_json()?;
     Ok(Event::Cities(data["results"].as_array().into_iter().flatten().map(|v|json!({
- "name":v["name"],"region":v["admin1"],"country":v["country"],"lat":v["latitude"],"lon":v["longitude"],"timezone":v["timezone"]})).collect()))
+ "name":v["name"],"region":v["admin1"],"country":v["country"],"lat":v["latitude"],"lon":v["longitude"],"zone":v["timezone"]})).collect()))
 }
 type Forecast = HashMap<String, (Instant, Value)>;
 static CACHE: LazyLock<Mutex<Forecast>> = LazyLock::new(Default::default);
 pub fn forecast(city: Value, date: NaiveDate) -> Result<Event> {
-    let tz = city["timezone"].as_str().unwrap_or("UTC");
+    let tz = city["zone"]
+        .as_str()
+        .or_else(|| city["timezone"].as_str())
+        .unwrap_or("UTC");
     let today = chrono::Utc::now()
         .with_timezone(&tz.parse::<chrono_tz::Tz>()?)
         .date_naive();
