@@ -274,6 +274,8 @@ struct App
         panel.inside = false;
         selectedNetwork.clear();
         activeSlider.clear();
+        drawn.clear();
+        opticalFrame = false;
         knobs.clear();
         down = {};
         panel.hits.clear();
@@ -416,6 +418,8 @@ struct App
             PostMessageW(dock.hwnd, animate, 0, 0);
         }
     }
+    bool opticalFrame = false, trackMoved = false;
+    int reusedLayers = 0;
     void motion()
     {
         auto now = GetTickCount64();
@@ -452,12 +456,24 @@ struct App
                 moving = true;
             dock.dirty = true;
         }
+        // Re-evaluate the live lens on every animation frame. Reuse the
+        // GPU foreground and hit map unless the content or pointer changed.
+        bool lensMoving = false;
+        trackMoved = false;
         for (auto &entry : knobs)
-            if (entry.second.step(dt))
-            {
-                moving = true;
-                panel.dirty = true;
-            }
+        {
+            auto &lens = entry.second;
+            float previous = lens.position.x;
+            bool active = lens.step(dt);
+            trackMoved |= previous != lens.position.x;
+            lensMoving |= active || trackMoved;
+        }
+        if (lensMoving)
+        {
+            opticalFrame = !panel.dirty && !drawn.empty() && panel.surface && panel.surface->front;
+            moving = true;
+            panel.dirty = true;
+        }
         if (moving)
             schedule();
     }
@@ -775,6 +791,16 @@ struct App
             panel.add(r, i ? "refresh" : "close");
         }
     }
+    void paintTrack(const Lens &l)
+    {
+        auto r = l.track;
+        bool toggle = l.toggle;
+        gpu.fill(r, r.h / 2, 0xc6c5c9);
+        Rect filled = r;
+        if (!toggle)
+            filled.w = std::max(r.h, r.w * sat(l.position.x));
+        gpu.fill(filled, r.h / 2, 0x2676ed, toggle ? sat(l.position.x) : 1);
+    }
     void slider(std::string id, Rect r, float value, bool toggle = false)
     {
         auto &l = knobs[id];
@@ -793,11 +819,7 @@ struct App
             l.target = value;
             schedule();
         }
-        gpu.fill(r, r.h / 2, 0xc6c5c9);
-        Rect filled = r;
-        if (!toggle)
-            filled.w = std::max(r.h, r.w * sat(l.position.x));
-        gpu.fill(filled, r.h / 2, 0x2676ed, toggle ? sat(l.position.x) : 1);
+        paintTrack(l);
         drawn.push_back(&l);
         panel.add({r.x, r.y - 9, r.w, r.h + 18}, "slider", id);
     }
@@ -1070,6 +1092,24 @@ struct App
     void drawPanel()
     {
         auto &s = *panel.surface;
+        if (opticalFrame)
+        {
+            opticalFrame = false;
+            ++reusedLayers;
+            if (trackMoved)
+            {
+                // Redraw just the track into the retained back texture. Labels,
+                // cards and icons stay live on the unmodified front texture.
+                s.restoreBackground();
+                s.begin();
+                for (auto lens : drawn)
+                    paintTrack(*lens);
+                s.end();
+                s.prepareInputs();
+            }
+            s.lenses(drawn);
+            return;
+        }
         s.card({8, 5, panel.w - 16, panel.h - 14}, 25, 0xf2f7ff, .95f, panel.px, panel.py);
         drawn.clear();
         s.begin();
@@ -1105,7 +1145,8 @@ struct App
             if (!v->dirty || !v->surface || !v->surface->swap || !IsWindowVisible(v->hwnd))
                 continue;
             auto began = steady_clock::now();
-            v->hits.clear();
+            if (v != &panel || !opticalFrame)
+                v->hits.clear();
             v->dirty = false;
             if (v == &dock)
                 drawDock();
@@ -1394,7 +1435,10 @@ struct App
                 swiped = true;
             if (!l.toggle || swiped)
             {
-                l.target = sat((x - l.track.x) / l.track.w);
+                float next = sat((x - l.track.x) / l.track.w);
+                if (std::round(next * 100) != std::round(l.target * 100))
+                    v.dirty = true;
+                l.target = next;
                 if (!test && !l.toggle && msg == WM_MOUSEMOVE && GetTickCount64() - lastWrite > 60)
                 {
                     lastWrite = GetTickCount64();
@@ -1729,6 +1773,7 @@ struct App
         }
         if (phase >= 57)
         {
+            measurements["reusedLayers"] = reusedLayers;
             measurements["frames"] = frames;
             measurements["iconCount"] = bitmaps.size();
             measurements["dpi"] = dock.dpi;

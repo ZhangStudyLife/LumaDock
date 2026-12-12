@@ -432,6 +432,11 @@ struct Surface
         pass(g.plate.Get(), u, {0, 0, width / dpi, height / dpi}, alpha);
     }
     // Shared textures are allocated only while the panel has active lenses.
+    void restoreBackground()
+    {
+        g.ctx->OMSetRenderTargets(0, nullptr, nullptr);
+        g.ctx->CopySubresourceRegion(target.Get(), 0, 0, 0, 0, back.Get(), 0, nullptr);
+    }
     void prepareInputs()
     {
         if (!back)
