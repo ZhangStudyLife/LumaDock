@@ -25,36 +25,36 @@ jobs:
           cp -r /usr/include/nlohmann .
           cp /usr/share/doc/nlohmann-json3-dev/copyright json-license.txt
           python3 tools/translate-lens.py
-          node tools/lens-trace.mjs
+          python3 tools/visual-spec.py
       - uses: actions/upload-artifact@v4
         with:
           name: optics
           path: |
             *.hlsl
-            lens-trace.h
+            design.h
+            visual.json
             nlohmann/**
             json-license.txt
-  d3d:
-    needs: optics
+  alpha7:
     if: github.ref == 'refs/heads/refactor/alpha7'
+    needs: optics
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/download-artifact@v4
         with:
           name: optics
       - shell: cmd
-        run: |
-          call "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat"
-          fxc /nologo /T ps_5_0 /E main /Fh control.h /Vn control control.hlsl
-          if errorlevel 1 exit /b 1
-          cl /I. /nologo /utf-8 /EHsc /std:c++17 /O2 /Fe:LumaDock.exe tools\d3d-probe.cpp d3d11.lib dcomp.lib dwrite.lib dxgi.lib d3dcompiler.lib
-          if errorlevel 1 exit /b 1
-          7z a d3d.zip LumaDock.exe
+        run: graphics\build.cmd
+      - shell: pwsh
+        run: ./graphics/package.ps1
       - uses: actions/upload-artifact@v4
         with:
-          name: d3d
-          path: d3d.zip
+          name: alpha7-x64
+          path: release/*.zip
+          if-no-files-found: error
   fidelity:
     needs: optics
     runs-on: windows-2022
