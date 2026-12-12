@@ -1786,6 +1786,21 @@ impl App {
                         ("性能", "device:power:performance")
                     )
                 }
+                if key == "battery" {
+                    if let (Some(n), Some(id)) = (
+                        self.devices["threshold"].as_u64(),
+                        self.devices["schemeId"].as_str(),
+                    ) {
+                        buttons!(
+                            (
+                                "−",
+                                format!("device:threshold:{id}:{}", n.saturating_sub(1))
+                            ),
+                            (format!("节电阈值 {n}%"), ""),
+                            ("+", format!("device:threshold:{id}:{}", (n + 1).min(100)))
+                        );
+                    }
+                }
                 if key == "volume" {
                     buttons!(
                         ("静音", "device:mute"),

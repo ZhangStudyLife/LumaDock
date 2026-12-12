@@ -456,6 +456,10 @@ fn radio(wifi: bool) -> Result<()> {
 }
 #[path = "backlight.rs"]
 mod backlight;
+#[path = "bluetooth.rs"]
+mod bluetooth;
+#[path = "power.rs"]
+mod power;
 use backlight::brightness;
 pub fn device(cmd: &str) -> Result<Value> {
     unsafe {
@@ -471,7 +475,7 @@ pub fn device(cmd: &str) -> Result<Value> {
             let _ = brightness(cmd, &mut v);
             v["media"] = media(cmd).unwrap_or_default();
         }
-        "battery" => {}
+        "battery" | "scheme" | "threshold" => power::plans(key, arg, &mut v)?,
         "wifi" => wifi(None, &mut v)?,
         "connect" => wifi(Some(arg), &mut v)?,
         "output" => {
@@ -512,17 +516,10 @@ pub fn device(cmd: &str) -> Result<Value> {
                 launch(&Pin::from(url.into()))?
             }
         }
-        "bluetooth" => {
-            use windows::Devices::{Bluetooth::BluetoothDevice, Enumeration::DeviceInformation};
-            let query = BluetoothDevice::GetDeviceSelector()?;
-            let mut items = vec![];
-            for d in DeviceInformation::FindAllAsyncAqsFilter(&query)?.join()? {
-                items.push(json!([
-                    d.Name()?.to_string(),
-                    format!("device:pair:{}", d.Id()?)
-                ]))
-            }
-            v["bluetoothList"] = Value::Array(items);
+        "bluetooth" => v["bluetoothList"] = bluetooth::list()?,
+        "bt-on" | "bt-off" => {
+            bluetooth::connect(arg, key == "bt-on")?;
+            v["bluetoothList"] = bluetooth::list()?;
         }
         "pair" => {
             let d = windows::Devices::Enumeration::DeviceInformation::CreateFromIdAsync(
