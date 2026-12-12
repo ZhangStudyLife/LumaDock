@@ -1,195 +1,299 @@
+//! Alpha-preserving layered-window composition. Shading runs in the GPU pass;
+//! these are only the cached pixel transfers, glyphs and hit-feedback layers.
 use super::*;
 use crate::paint::{Icons, Op};
-use windows::Win32::Graphics::{
-    Direct2D::{Common::*, *},
-    DirectWrite::*,
-    Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM,
-};
+use std::ffi::c_void;
+type Ptr = *mut c_void;
+const PARGB: i32 = 0x000e200b;
+const PIXEL: i32 = 2;
+#[repr(C)]
+struct Startup {
+    version: u32,
+    callback: Ptr,
+    no_background: i32,
+    no_external: i32,
+}
+#[link(name = "gdiplus")]
+extern "system" {
+    fn GdiplusStartup(token: *mut usize, input: *const Startup, output: Ptr) -> i32;
+    fn GdiplusShutdown(token: usize);
+    fn GdipCreateBitmapFromScan0(
+        w: i32,
+        h: i32,
+        stride: i32,
+        format: i32,
+        data: *mut u8,
+        image: *mut Ptr,
+    ) -> i32;
+    fn GdipDisposeImage(image: Ptr) -> i32;
+    fn GdipGetImageGraphicsContext(image: Ptr, g: *mut Ptr) -> i32;
+    fn GdipDeleteGraphics(g: Ptr) -> i32;
+    fn GdipGraphicsClear(g: Ptr, color: u32) -> i32;
+    fn GdipSetSmoothingMode(g: Ptr, mode: i32) -> i32;
+    fn GdipSetInterpolationMode(g: Ptr, mode: i32) -> i32;
+    fn GdipSetTextRenderingHint(g: Ptr, mode: i32) -> i32;
+    fn GdipCreateSolidFill(color: u32, brush: *mut Ptr) -> i32;
+    fn GdipSetSolidFillColor(brush: Ptr, color: u32) -> i32;
+    fn GdipDeleteBrush(brush: Ptr) -> i32;
+    fn GdipFillRectangle(g: Ptr, brush: Ptr, x: f32, y: f32, w: f32, h: f32) -> i32;
+    fn GdipCreatePath(mode: i32, path: *mut Ptr) -> i32;
+    fn GdipResetPath(path: Ptr) -> i32;
+    fn GdipAddPathArc(path: Ptr, x: f32, y: f32, w: f32, h: f32, angle: f32, sweep: f32) -> i32;
+    fn GdipClosePathFigure(path: Ptr) -> i32;
+    fn GdipDeletePath(path: Ptr) -> i32;
+    fn GdipFillPath(g: Ptr, brush: Ptr, path: Ptr) -> i32;
+    fn GdipCreateFontFamilyFromName(name: *const u16, collection: Ptr, family: *mut Ptr) -> i32;
+    fn GdipGetGenericFontFamilySansSerif(family: *mut Ptr) -> i32;
+    fn GdipDeleteFontFamily(family: Ptr) -> i32;
+    fn GdipCreateFont(family: Ptr, size: f32, style: i32, unit: i32, font: *mut Ptr) -> i32;
+    fn GdipDeleteFont(font: Ptr) -> i32;
+    fn GdipCreateStringFormat(flags: i32, language: u16, f: *mut Ptr) -> i32;
+    fn GdipSetStringFormatAlign(f: Ptr, mode: i32) -> i32;
+    fn GdipSetStringFormatLineAlign(f: Ptr, mode: i32) -> i32;
+    fn GdipSetStringFormatTrimming(f: Ptr, mode: i32) -> i32;
+    fn GdipDeleteStringFormat(f: Ptr) -> i32;
+    fn GdipDrawString(
+        g: Ptr,
+        s: *const u16,
+        n: i32,
+        font: Ptr,
+        r: *const [f32; 4],
+        format: Ptr,
+        brush: Ptr,
+    ) -> i32;
+    fn GdipDrawImageRectRect(
+        g: Ptr,
+        image: Ptr,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        sx: f32,
+        sy: f32,
+        sw: f32,
+        sh: f32,
+        unit: i32,
+        attr: Ptr,
+        cb: Ptr,
+        data: Ptr,
+    ) -> i32;
+}
+fn check(status: i32) -> Result<()> {
+    if status != 0 {
+        return Err(format!("GDI+ status {status}").into());
+    }
+    Ok(())
+}
+struct Image(Ptr);
+impl Drop for Image {
+    fn drop(&mut self) {
+        unsafe {
+            GdipDisposeImage(self.0);
+        }
+    }
+}
+impl Image {
+    unsafe fn new(width: i32, height: i32, pixels: *mut u8) -> Result<Self> {
+        let mut h = null_mut();
+        check(GdipCreateBitmapFromScan0(
+            width,
+            height,
+            width * 4,
+            PARGB,
+            pixels,
+            &mut h,
+        ))?;
+        Ok(Self(h))
+    }
+    unsafe fn blit(&self, g: Ptr, d: Rect, s: Rect) {
+        GdipDrawImageRectRect(
+            g,
+            self.0,
+            d.x,
+            d.y,
+            d.w,
+            d.h,
+            s.x,
+            s.y,
+            s.w,
+            s.h,
+            PIXEL,
+            null_mut(),
+            null_mut(),
+            null_mut(),
+        );
+    }
+}
+struct Graphics(Ptr);
+impl Drop for Graphics {
+    fn drop(&mut self) {
+        unsafe {
+            GdipDeleteGraphics(self.0);
+        }
+    }
+}
 pub(crate) struct Painter {
-    lenses: crate::glass::Textures,
-    target: ID2D1DCRenderTarget,
-    text: IDWriteFactory,
+    token: usize,
+    brush: Ptr,
+    path: Ptr,
+    font_family: Ptr,
+    format: Ptr,
+    fonts: HashMap<u32, Ptr>,
     icons: Icons,
-    formats: HashMap<u32, IDWriteTextFormat>,
+    lenses: crate::glass::Textures,
+}
+impl Drop for Painter {
+    fn drop(&mut self) {
+        unsafe {
+            for font in self.fonts.values() {
+                GdipDeleteFont(*font);
+            }
+            GdipDeleteFontFamily(self.font_family);
+            GdipDeleteBrush(self.brush);
+            GdipDeletePath(self.path);
+            GdipDeleteStringFormat(self.format);
+            GdiplusShutdown(self.token);
+        }
+    }
 }
 impl Painter {
     pub(crate) unsafe fn new() -> Result<Self> {
-        let factory: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
-        // The optical layers already came from the GPU. A second D3D device
-        // for the small layered-window transfer retains the entire video driver.
-        let props = D2D1_RENDER_TARGET_PROPERTIES {
-            r#type: D2D1_RENDER_TARGET_TYPE_SOFTWARE,
-            pixelFormat: D2D1_PIXEL_FORMAT {
-                format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
-            },
-            ..Default::default()
+        let mut token = 0;
+        let config = Startup {
+            version: 1,
+            callback: null_mut(),
+            no_background: 0,
+            no_external: 1,
         };
-        let target = factory.CreateDCRenderTarget(&props)?;
-        let text = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
-        Ok(Self {
-            target,
+        check(GdiplusStartup(&mut token, &config, null_mut()))?;
+        let mut painter = Self {
+            token,
+            brush: null_mut(),
+            path: null_mut(),
+            font_family: null_mut(),
+            format: null_mut(),
+            fonts: HashMap::new(),
+            icons: Default::default(),
             lenses: Default::default(),
-            text,
-            icons: Icons::default(),
-            formats: HashMap::new(),
-        })
+        };
+        check(GdipCreateSolidFill(0xffffffff, &mut painter.brush))?;
+        check(GdipCreatePath(0, &mut painter.path))?;
+        if GdipCreateFontFamilyFromName(
+            wide("Microsoft YaHei UI").as_ptr(),
+            null_mut(),
+            &mut painter.font_family,
+        ) != 0
+        {
+            check(GdipGetGenericFontFamilySansSerif(&mut painter.font_family))?;
+        }
+        check(GdipCreateStringFormat(0x1000, 0, &mut painter.format))?;
+        GdipSetStringFormatAlign(painter.format, 1);
+        GdipSetStringFormatLineAlign(painter.format, 1);
+        GdipSetStringFormatTrimming(painter.format, 3);
+        Ok(painter)
     }
     pub(crate) unsafe fn draw(&mut self, w: HWND, s: &Scene) -> Result<()> {
-        use windows::core::w;
-        let r = s.area;
-        let width = r.w.round() as i32;
-        let height = r.h.round() as i32;
-        let b = Bitmap::new(width, height);
-        let t = &self.target;
-        t.BindDC(
-            windows::Win32::Graphics::Gdi::HDC(b.dc),
-            &windows::Win32::Foundation::RECT {
-                left: 0,
-                top: 0,
-                right: width,
-                bottom: height,
-            },
-        )?;
-        let color = |c: u32| D2D1_COLOR_F {
-            r: ((c >> 16) & 255) as f32 / 255.,
-            g: ((c >> 8) & 255) as f32 / 255.,
-            b: (c & 255) as f32 / 255.,
-            a: (c >> 24) as f32 / 255.,
-        };
-        let boxf = |r: &Rect| D2D_RECT_F {
-            left: r.x,
-            top: r.y,
-            right: r.x + r.w,
-            bottom: r.y + r.h,
-        };
-        let brush = t.CreateSolidColorBrush(&color(0xffffffff), None)?;
-        t.BeginDraw();
-        t.Clear(Some(&color(0)));
-        t.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+        let width = s.area.w.round() as i32;
+        let height = s.area.h.round() as i32;
+        let bitmap = Bitmap::new(width, height);
+        if bitmap.data.is_null() {
+            return Err("无法分配窗口表面".into());
+        }
+        let dst = Image::new(width, height, bitmap.data)?;
+        let mut graphics = null_mut();
+        check(GdipGetImageGraphicsContext(dst.0, &mut graphics))?;
+        let guard = Graphics(graphics);
+        let g = guard.0;
+        GdipGraphicsClear(g, 0);
+        GdipSetSmoothingMode(g, 4);
+        GdipSetInterpolationMode(g, 3);
+        GdipSetTextRenderingHint(g, 3);
         for op in &s.ops {
             match op {
-                Op::Glass(r, rad, c) => {
-                    let surface = self.lenses.get(*c);
-                    let props = D2D1_BITMAP_PROPERTIES {
-                        pixelFormat: t.GetPixelFormat(),
-                        dpiX: 96.,
-                        dpiY: 96.,
-                    };
-                    let (x, y) = (surface.w, surface.h);
-                    if let Ok(bitmap) = t.CreateBitmap(
-                        D2D_SIZE_U {
-                            width: x,
-                            height: y,
-                        },
-                        Some(surface.data.as_ptr().cast()),
-                        x * 4,
-                        &props,
-                    ) {
-                        let alpha = (*c >> 24) as f32 / 255.;
-                        {
-                            for (src, dst) in surface.slices(*r, *rad) {
-                                t.DrawBitmap(
-                                    &bitmap,
-                                    Some(&boxf(&dst)),
-                                    alpha,
-                                    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
-                                    Some(&boxf(&src)),
-                                )
-                            }
-                        }
-                    }
-                }
                 Op::Box(r, rad, c) => {
-                    brush.SetColor(&color(*c));
-                    t.FillRoundedRectangle(
-                        &D2D1_ROUNDED_RECT {
-                            rect: boxf(r),
-                            radiusX: *rad,
-                            radiusY: *rad,
-                        },
-                        &brush,
-                    )
-                }
-                Op::Text(r, str, size, c) => {
-                    let id = size.to_bits();
-                    if let std::collections::hash_map::Entry::Vacant(v) = self.formats.entry(id) {
-                        if let Ok(f) = self.text.CreateTextFormat(
-                            w!("Microsoft YaHei UI"),
-                            None,
-                            DWRITE_FONT_WEIGHT_NORMAL,
-                            DWRITE_FONT_STYLE_NORMAL,
-                            DWRITE_FONT_STRETCH_NORMAL,
-                            *size,
-                            w!("zh-CN"),
-                        ) {
-                            let _ = f.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-                            let _ = f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-                            let _ = f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
-                            v.insert(f);
-                        }
+                    if r.w <= 0. || r.h <= 0. {
+                        continue;
                     }
-                    if let Some(f) = self.formats.get(&id) {
-                        brush.SetColor(&color(*c));
-                        t.DrawText(
-                            &str.encode_utf16().collect::<Vec<_>>(),
-                            f,
-                            &boxf(r),
-                            &brush,
-                            D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                            DWRITE_MEASURING_MODE_NATURAL,
-                        )
+                    GdipSetSolidFillColor(self.brush, *c);
+                    let d = (*rad * 2.).min(r.w).min(r.h);
+                    if d <= 1. {
+                        GdipFillRectangle(g, self.brush, r.x, r.y, r.w, r.h);
+                    } else {
+                        GdipResetPath(self.path);
+                        for (x, y, a) in [
+                            (r.x, r.y, 180.),
+                            (r.x + r.w - d, r.y, 270.),
+                            (r.x + r.w - d, r.y + r.h - d, 0.),
+                            (r.x, r.y + r.h - d, 90.),
+                        ] {
+                            GdipAddPathArc(self.path, x, y, d, d, a, 90.);
+                        }
+                        GdipClosePathFigure(self.path);
+                        GdipFillPath(g, self.brush, self.path);
+                    }
+                }
+                Op::Text(r, text, px, color) => {
+                    let size = px.round().max(1.) as u32;
+                    let font = self.fonts.entry(size).or_insert_with(|| {
+                        let mut font = null_mut();
+                        GdipCreateFont(self.font_family, size as f32, 0, PIXEL, &mut font);
+                        font
+                    });
+                    if !font.is_null() {
+                        GdipSetSolidFillColor(self.brush, *color);
+                        let utf16 = wide(text);
+                        GdipDrawString(
+                            g,
+                            utf16.as_ptr(),
+                            (utf16.len() - 1) as i32,
+                            *font,
+                            &[r.x, r.y, r.w, r.h],
+                            self.format,
+                            self.brush,
+                        );
                     }
                 }
                 Op::Image(r, k, c) => {
-                    let size = if k.starts_with("file:") || k.starts_with("brand:") {
+                    let n = if k.starts_with("file:") || k.starts_with("brand:") {
                         (96. * s.scale).ceil().clamp(96., 256.) as u32
                     } else {
                         Icons::size(k, r.w)
                     };
-                    let image = if k == "cover" {
+                    let src = if k == "cover" {
                         s.artwork.as_deref().map(Vec::as_slice)
                     } else {
-                        self.icons.pixels(k, size, *c)
+                        self.icons.pixels(k, n, *c)
                     };
-                    if let Some(data) = image {
-                        let props = D2D1_BITMAP_PROPERTIES {
-                            pixelFormat: t.GetPixelFormat(),
-                            dpiX: 96.,
-                            dpiY: 96.,
-                        };
-                        if let Ok(bitmap) = t.CreateBitmap(
-                            D2D_SIZE_U {
-                                width: size,
-                                height: size,
-                            },
-                            Some(data.as_ptr().cast()),
-                            size * 4,
-                            &props,
-                        ) {
-                            t.DrawBitmap(
-                                &bitmap,
-                                Some(&boxf(r)),
-                                1.,
-                                D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
-                                None,
-                            )
-                        }
+                    if let Some(data) = src {
+                        let img = Image::new(n as i32, n as i32, data.as_ptr().cast_mut())?;
+                        img.blit(g, *r, rect(0., 0., n as f32, n as f32));
+                    }
+                }
+                Op::Glass(r, rad, c) => {
+                    let surface = self.lenses.get(*c);
+                    let img = Image::new(
+                        surface.w as i32,
+                        surface.h as i32,
+                        surface.data.as_ptr().cast_mut(),
+                    )?;
+                    for (src, area) in surface.slices(*r, *rad) {
+                        img.blit(g, area, src)
                     }
                 }
             }
         }
-        t.EndDraw(None, None)?;
-        let dst = POINT {
-            x: r.x.round() as i32,
-            y: r.y.round() as i32,
+        drop(guard);
+        drop(dst);
+        let pt = POINT {
+            x: s.area.x.round() as i32,
+            y: s.area.y.round() as i32,
         };
-        let size = SIZE {
+        let sz = SIZE {
             cx: width,
             cy: height,
         };
         let blend = BLENDFUNCTION {
-            BlendOp: AC_SRC_OVER as u8,
+            BlendOp: 0,
             BlendFlags: 0,
             SourceConstantAlpha: 255,
             AlphaFormat: AC_SRC_ALPHA as u8,
@@ -197,9 +301,9 @@ impl Painter {
         if UpdateLayeredWindow(
             w,
             null_mut(),
-            &dst,
-            &size,
-            b.dc,
+            &pt,
+            &sz,
+            bitmap.dc,
             &POINT::default(),
             0,
             &blend,

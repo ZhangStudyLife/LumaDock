@@ -86,7 +86,7 @@ pub fn generate() -> Result<()> {
 }
 pub struct Textures {
     dir: Option<tempfile::TempDir>,
-    cache: HashMap<u32, Surface>,
+    cache: HashMap<u32, (Surface, u8)>,
 }
 impl Default for Textures {
     fn default() -> Self {
@@ -117,16 +117,24 @@ impl Textures {
             .into_iter()
             .find(|v| v.0 == (c & 0xffffff))
             .unwrap_or(CARDS[6]);
-        self.cache.entry(color).or_insert_with(|| {
+        let alpha = (c >> 24) as u8;
+        if self.cache.get(&color).is_none_or(|entry| entry.1 != alpha) {
             let loaded = self
                 .dir
                 .as_ref()
                 .and_then(|dir| fs::read(dir.path().join(format!("glass-{color:x}.bgra"))).ok());
-            match loaded {
+            let mut image = match loaded {
                 Some(data) if data.len() == (w * h * 4) as usize => Surface { w, h, data },
                 _ => Surface::baked(color),
+            };
+            if alpha != 255 {
+                for value in &mut image.data {
+                    *value = ((*value as u16 * alpha as u16 + 127) / 255) as u8;
+                }
             }
-        })
+            self.cache.insert(color, (image, alpha));
+        }
+        &self.cache[&color].0
     }
 }
 
