@@ -270,6 +270,15 @@ public:
         }
         if(actual.empty())actual=path;
         if(app.empty())app=manifest(actual);
+        // Legacy System32 launchers delegate to installed MSIX applications.
+        // Only use an identity when the Shell can resolve it on this machine.
+        if(app.empty()){
+            WCHAR system[MAX_PATH]{};
+            GetSystemDirectoryW(system,MAX_PATH);
+            auto exe=lower(actual);
+            if(exe==lower(std::wstring(system)+L"\\notepad.exe"))app=L"Microsoft.WindowsNotepad_8wekyb3d8bbwe!App";
+            if(exe==lower(std::wstring(system)+L"\\calc.exe"))app=L"Microsoft.WindowsCalculator_8wekyb3d8bbwe!App";
+        }
         HICON owned=nullptr;
         if(window&&IsWindow(window)){
             DWORD_PTR result=0;

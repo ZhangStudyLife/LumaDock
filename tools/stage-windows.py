@@ -59,7 +59,7 @@ replace('  if (!normal) win.setAlwaysOnTop',"""  if (audit) {
   } else if (!normal) win.setAlwaysOnTop""")
 replace("  const item = items.find(p => p.path === arg)","  if (audit && !['ready','dock-started','refresh','unpreview'].includes(cmd)) return false\n  const item = items.find(p => p.path === arg)")
 replace("  tray = new Tray(","""  if (audit) {
-    poll()
+    if (typeof observeDesktop==='undefined') poll()
     return require('./audit.cjs')({app,dock,topbar,hardware,devices,showQuick,closeQuick,preferences,
       getQuick:()=>quick,getSettings:()=>settings})
   }

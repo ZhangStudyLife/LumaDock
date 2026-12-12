@@ -219,6 +219,7 @@ function closeQuick() {
   hotspot.open(false)
   hardware.open(null)
   quick?.hide()
+  passthrough()
   const old = quick
   clearTimeout(releaseQuick)
   releaseQuick = setTimeout(() => {
@@ -343,7 +344,11 @@ function save() {
   }
 }
 
-function monitor() {
+let geometryMonitor
+function monitor(){
+  return geometryMonitor ??= readMonitor()
+}
+function readMonitor() {
   if (prefs.display === 'primary') return screen.getPrimaryDisplay()
   return (
     screen.getAllDisplays().find(d => String(d.id) === prefs.display) || screen.getPrimaryDisplay()
@@ -391,6 +396,7 @@ const reservation = workspace(
 )
 
 function layout() {
+  geometryMonitor=null
   if (!dock || closing) return
   host.request('unpreview')
   if (!smoke) reservation.sync(prefs.top ? monitor() : null)
@@ -404,6 +410,7 @@ function layout() {
   if (prefs.top && !topTucked && !topbar.isVisible()) topbar.showInactive()
   if (!prefs.top) topbar.hide()
   send()
+  passthrough()
 }
 
 const delivered = new WeakMap()
@@ -683,6 +690,7 @@ function popup(menu) {
     callback: () => {
       menuOpen = false
       hover = false
+      passthrough()
     },
   })
 }
@@ -737,6 +745,7 @@ function change(obj) {
     return
   }
   hidden = false
+  geometryMonitor=null
   save()
   rebuild()
   layout()
@@ -744,6 +753,7 @@ function change(obj) {
 
 async function icon(entry) {
   const result=await icons.resolve(entry,prefs,monitor().scaleFactor)
+  if(result.vector)return 'data:image/svg+xml;base64,'+result.vector
   return result.png ? 'data:image/png;base64,'+result.png : ''
 }
 
@@ -775,6 +785,7 @@ async function rebuild() {
     }
     if (item) item.wins.push({ hwnd: w.hwnd, title: w.title })
   }
+  icons.observe([...map.values()],rebuild)
   const next = await Promise.all([...map.values()].map(async p => ({ ...p, icon: await icon(p) })))
   if (id !== rev || closing) return
   const changed = items.length !== next.length
@@ -799,7 +810,7 @@ async function poll() {
       send()
     }
   }
-  if (!closing) setTimeout(poll, 1100)
+
 }
 
 async function open(entry) {
@@ -1089,6 +1100,7 @@ ipcMain.handle('dock', async (event, cmd, arg) => {
       return context(item)
     case 'hover':
       hover = !!arg
+      passthrough()
       break
     case 'open':
       if (item) {
@@ -1147,7 +1159,7 @@ let topTucked = false
 let revealAt = 0
 
 async function watchFrame() {
-  if (closing || smoke) return
+  if (closing) return
   const frame = await host.request('front-frame')
   if (closing) return
   if (frame?.pid !== process.pid) {
@@ -1159,12 +1171,13 @@ async function watchFrame() {
     overlap = false
     full = false
   }
-  setTimeout(watchFrame, 160)
+  passthrough()
 }
 
 let lastInside = 0
 let ignored = false
 
+let regionTimer
 function passthrough() {
   if (closing || !loaded) return
   const g = geometry()
@@ -1181,8 +1194,10 @@ function passthrough() {
   if (tuck !== topTucked) {
     topTucked = tuck
     syncMedia()
-    if (tuck) topbar.hide()
-    else if (prefs.top) topbar.showInactive()
+    if (prefs.top) {
+      topbar.setShape(tuck ? [{x:0,y:0,width:a.width,height:2}] : [])
+      if (!topbar.isVisible()) topbar.showInactive()
+    }
   }
 
   const distance = g.side ? (prefs.position === 'left' ? x : g.w - x) : g.h - y
@@ -1205,12 +1220,56 @@ function passthrough() {
   }
   if (ignored === inside) {
     ignored = !inside
-    dock.setIgnoreMouseEvents(ignored, { forward: true })
+    if (!smoke) dock.setIgnoreMouseEvents(ignored, { forward: true })
   }
+  clearTimeout(regionTimer)
+  const deadlines=[]
+  if(revealAt>Date.now())deadlines.push(revealAt)
+  if(!inside&&!menuOpen&&(prefs.hide||full)&&!hidden)deadlines.push(lastInside+651)
+  if(deadlines.length)regionTimer=setTimeout(passthrough,Math.max(1,Math.min(...deadlines)-Date.now()))
 }
+
+ipcMain.on('luma-region',event=>{
+  if(event.sender===dock?.webContents||event.sender===topbar?.webContents)passthrough()
+})
+function observeDesktop(){
+  let busy=false, again=false, pending=false, fallback
+  async function sample(){
+    if(closing)return
+    if(busy){again=true;return}
+    busy=true
+    try{
+      do{
+        again=false
+        const list=pending
+        pending=false
+        await Promise.all([watchFrame(),list?poll():null])
+      }while(again&&!closing)
+    }finally{busy=false}
+  }
+  host.subscribe(type=>{
+    if(closing)return
+    if(type==='network'){devices.read();return}
+    if(type==='hooks-unavailable'&&!fallback){
+      fallback=setInterval(()=>{pending=true;sample()},1100)
+      fallback.unref()
+    }
+    if(type==='restart'){setTimeout(()=>{pending=true;sample()},3200);return}
+    pending ||= type==='windows'
+    sample()
+  })
+  pending=true
+  sample()
+}
+
 
 async function start() {
   if (smoke && process.argv.includes('--icon-report')) {
+    if(process.env.LUMA_ICON_PROFILE && fs.existsSync(process.env.LUMA_ICON_PROFILE)){
+      const input=JSON.parse(fs.readFileSync(process.env.LUMA_ICON_PROFILE,'utf8').replace(/^\uFEFF/,''))
+      if(Array.isArray(input.pins))pins=input.pins
+      if(input.prefs)prefs={...prefs,...input.prefs}
+    }
     const running = await host.request('list') || []
     const samples = new Map(pins.map(item=>[lower(item.target||item.path),{...item,wins:[]}]))
     for(const w of running){
@@ -1273,6 +1332,7 @@ async function start() {
   devices.start()
   hardware.start()
   syncMedia()
+  observeDesktop()
 
   tray = new Tray(
     nativeImage.createFromPath(path.join(__dirname, 'luma.png')).resize({ width: 24, height: 24 }),
@@ -1293,9 +1353,6 @@ async function start() {
     })
   }
 
-  setInterval(passthrough, 50)
-  poll()
-  watchFrame()
 
   if (!smoke && process.argv.includes('--icons')) settings = create('settings', 'icons')
   else if (!smoke && process.argv.includes('--bar')) settings = create('settings', 'bar')

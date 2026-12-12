@@ -58,8 +58,10 @@ function create({ notify, readonly = false, factory = channel, watchBrightness =
     try {
       const helper = (helpers[mode] ??= factory(
         path.join(__dirname, 'native', programs[mode] + '.exe'),
-        [],
-        { idleMs: mode === 'brightness' ? DISPLAY_IDLE_MS : IDLE_MS },
+        mode === 'brightness' ? ['--watch'] : [],
+        { idleMs: mode === 'brightness' ? DISPLAY_IDLE_MS : IDLE_MS,
+          retain:()=>mode==='brightness' && !closed && watchBrightness(),
+          event:()=>run({mode}) },
       ))
       while (pending[mode].size && !closed) {
         const [key, req] = pending[mode].entries().next().value

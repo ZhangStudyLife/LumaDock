@@ -2,7 +2,7 @@ const { spawn } = require('node:child_process')
 const { createInterface } = require('node:readline')
 const path = require('node:path')
 
-function channel(exe, args = [], { idleMs = 0, event } = {}) {
+function channel(exe, args = [], { idleMs = 0, event, retain } = {}) {
   let child = null
   let queue = []
   let again = 0
@@ -18,7 +18,7 @@ function channel(exe, args = [], { idleMs = 0, event } = {}) {
   function scheduleIdle(proc) {
     clearIdle()
     if (!idleMs || !proc || proc !== child || queue.length > 0) return
-    idleTimer = setTimeout(() => retire(proc), idleMs)
+    idleTimer = setTimeout(() => retain?.() ? scheduleIdle(proc) : retire(proc), idleMs)
     if (typeof idleTimer.unref === 'function') idleTimer.unref()
   }
 
@@ -102,7 +102,7 @@ function controller({ powerSaveBlocker, notify, onVolumeChange, onOutputs, reado
       update('av', 'rebind')
       onOutputs?.()
     } else update('av', 'get')
-  }}), radio: factory(controlsExe) }
+  }}), radio: factory(controlsExe, [], {event:()=>update("radio","radios")}) }
   const state = { ...initial }
   const busy = new Set()
   const pending = new Map()
@@ -207,7 +207,7 @@ function controller({ powerSaveBlocker, notify, onVolumeChange, onOutputs, reado
     set,
     start() {
       read()
-      timer = setInterval(read, 5000)
+      timer = setInterval(read, 30000) // recover if a native notification source exits
     },
     stop() {
       stopped = true

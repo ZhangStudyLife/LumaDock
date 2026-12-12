@@ -34,6 +34,7 @@ foreach($path in @($stage,$ref)){
     $packed=(Get-ChildItem release -Directory | Select-Object -First 1).FullName
     if($path -eq $stage){
       New-Item -ItemType Directory -Path "$root/fidelity" | Out-Null
+      @{version='1.0.0-alpha.6.1';commit=$env:GITHUB_SHA;architecture='Electron + React WebGL2 + native WIC';reference='cabe38f0c6fcc886b8974536f53c3cb919dfecea';sha256=(Get-FileHash "$packed/LumaDock.exe").Hash;purpose='Icon verification only'}|ConvertTo-Json|Set-Content "$packed/build-info.json" -Encoding utf8NoBOM
       $out="$root/fidelity/LumaDock-$env:LUMA_VERSION-win-x64.zip"
       [IO.Compression.ZipFile]::CreateFromDirectory($packed,$out)
       Get-FileHash $out

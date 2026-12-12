@@ -357,12 +357,23 @@ internal static class Displays
     }
 
     [MTAThread]
-    static void Main() {
+    static void Main(string[] args) {
         Console.InputEncoding = Console.OutputEncoding = new UTF8Encoding(false);
+        ManagementEventWatcher watcher=null;
+        if(args.Length==1 && args[0]=="--watch"){
+            try{
+                watcher=new ManagementEventWatcher(Scope,"SELECT * FROM WmiMonitorBrightnessEvent");
+                watcher.EventArrived+=delegate{
+                    try{Console.WriteLine("{\"event\":\"brightness\"}");}catch(System.IO.IOException){}
+                };
+                watcher.Start();
+            } catch(ManagementException){} catch(UnauthorizedAccessException){} catch(COMException){}
+        }
         string line;
         while ((line = Console.ReadLine()) != null) {
             try { Console.WriteLine(Json.Serialize(Execute(Json.Deserialize<Request>(line)))); }
             catch { Console.WriteLine("{\"items\":[],\"error\":\"display-query-failed\"}"); }
         }
+        if(watcher!=null)watcher.Dispose();
     }
 }

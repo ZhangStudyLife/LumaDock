@@ -6,12 +6,37 @@ const entries = new Map()
 const inflight = new Map()
 const worker = channel(path.join(__dirname,'native','Icons.exe'),[],{idleMs: 8000})
 let used=0
+const watched=new Map()
+function observe(items,refresh){
+  const files=new Set(items.flatMap(item=>[item.path,item.target,item.icon]).filter(value=>value&&path.isAbsolute(value)))
+  for(const [name,watch] of watched)if(!files.has(name)){watch.close();watched.delete(name)}
+  for(const file of files)if(!watched.has(file)){
+    try{
+      const watcher=fs.watch(file,{persistent:false},()=>{
+        watcher.close()
+        watched.delete(file)
+        for(const [key,entry] of entries)if(entry.files.includes(file)){
+          entries.delete(key)
+          used-=entry.cost
+        }
+        refresh()
+      })
+      watcher.on('error',()=>{watcher.close();watched.delete(file)})
+      watched.set(file,watcher)
+    }catch{}
+  }
+}
 
 function resolve(entry, prefs, dpi) {
   const custom = entry.icon ? path.isAbsolute(entry.icon) ? entry.icon :
     path.join(__dirname,'personal-icons',path.basename(entry.icon)) : ''
   const request = {path:entry.path,target:entry.target||'',custom,appId:entry.appId||entry.aumid||'',
     hwnd:String(entry.wins?.[0]?.hwnd||0),size:prefs.size,dpi,zoom:prefs.zoom}
+  if(custom && path.extname(custom).toLowerCase()==='.svg'){
+    return fs.promises.readFile(custom).then(data=>({source:'SVG',vector:data.toString('base64'),
+      required:Math.ceil(prefs.size*dpi*prefs.zoom),path:entry.path,identity:entry.target||entry.path,coverage:'vector'}))
+      .catch(()=>resolve({...entry,icon:''},prefs,dpi))
+  }
   const key = JSON.stringify(request)
   const old=entries.get(key)
   if(old){
@@ -34,7 +59,7 @@ function resolve(entry, prefs, dpi) {
       entries.delete(first)
     }
     if(cost<=limit){
-      entries.set(key,{cost,expires:Date.now()+60000,result})
+      entries.set(key,{files:[entry.path,entry.target,entry.icon],cost,expires:Date.now()+60000,result})
       used+=cost
     }
     return result
@@ -66,11 +91,18 @@ async function diagnostics(items,prefs,dpi,output,app,nativeImage){
       for(let c=0;c<3;c++)sheet[j+c]=Math.min(255,data[i+c]+Math.round(sheet[j+c]*(1-data[i+3]/255)))
     }
   }
-  const rows=[]
+  const rows=[], previous=new Map()
   for(const [i,item] of items.entries()){
     const {png,...detail}=await resolve(item,prefs,dpi)
     let old
     try{old=await app.getFileIcon(item.path,{size:'large'})}catch{}
+    if(old && !old.isEmpty()){
+      const key=old.toPNG().toString('base64')
+      if(previous.has(key))detail.samePreviousAs=previous.get(key)
+      else previous.set(key,i+1)
+    }
+    detail.requestedPhysicalSize=Math.ceil(prefs.size*dpi*prefs.zoom)
+    detail.displayPhysicalSize=prefs.size*dpi
     cell(old,i,0)
     if(png)cell(nativeImage.createFromBuffer(Buffer.from(png,'base64')),i,1)
     const cached=await resolve(item,prefs,dpi)
@@ -79,4 +111,4 @@ async function diagnostics(items,prefs,dpi,output,app,nativeImage){
   fs.writeFileSync(path.join(output,'icons.json'),JSON.stringify(rows,null,2))
   if(items.length)fs.writeFileSync(path.join(output,'icons.png'),nativeImage.createFromBitmap(sheet,{width,height:stride*items.length}).toPNG())
 }
-module.exports={resolve,diagnostics,invalidate,stop:()=>worker.stop()}
+module.exports={resolve,diagnostics,observe,invalidate,stop:()=>{for(const watcher of watched.values())watcher.close();worker.stop()}}

@@ -136,6 +136,10 @@ public static class Controls
         return state;
     }
 
+    static readonly Dictionary<RadioKind, Radio> watching=new Dictionary<RadioKind, Radio>();
+    static void RadioChanged(Radio radio, object args){
+        try {Console.WriteLine("{\"event\":\"radio\"}");} catch(System.IO.IOException){}
+    }
     static object RunRadio(string command, int value, bool valid)
     {
         bool? wifi = null;
@@ -144,6 +148,15 @@ public static class Controls
         try {
             if (!valid) return new { wifi, bluetooth, error = "invalid-command" };
             var devices = WaitAsync(Radio.GetRadiosAsync(), 8000);
+            foreach(var device in devices){
+                Radio last;
+                if(watching.TryGetValue(device.Kind,out last)){
+                    if(last==device)continue;
+                    last.StateChanged-=RadioChanged;
+                }
+                watching[device.Kind]=device;
+                device.StateChanged+=RadioChanged;
+            }
             wifi = GetRadioState(devices, RadioKind.WiFi);
             bluetooth = GetRadioState(devices, RadioKind.Bluetooth);
 
