@@ -1497,8 +1497,11 @@ impl App {
             s.block(rect(r.x, r.y, x - r.x, r.h), 6., BLUE);
             let knob = rect(x - 14., y + 36., 28., 28.);
             s.block(rect(knob.x, knob.y + 2., 28., 28.), 14., 0x27394c6a);
-            s.ops
-                .push(Op::Glass(knob.scale(s.scale), 14. * s.scale, 0xfffbfcff));
+            s.ops.push(paint::Op::Glass(
+                knob.scale(s.scale),
+                14. * s.scale,
+                0xfffbfcff,
+            ));
             s.hit(rect(r.x, r.y - 10., r.w, 32.), format!("slider:{id}"))
         }
         for (i, (label, cmd)) in [
