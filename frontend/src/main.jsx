@@ -1,4 +1,3 @@
-import { iconPose, pointerSlot, bounceFrames } from './dock-motion.mjs'
 import { playIconClick } from './icon-click'
 import React, { useState, useEffect, useRef } from 'react'
 import { createRoot } from 'react-dom/client'
@@ -43,10 +42,10 @@ function Dock({ items, prefs: p, hidden, geo: g }) {
   const [over, setOver] = useState(-1)
   const [shown, setShown] = useState(false)
   const [page, setPage] = useState(0)
+  const [jump, setJump] = useState('')
   const [missing, setMissing] = useState(false)
   const area = useRef()
-  const row = useRef(null)
-  const motion = useRef({ pointer: null, frame: 0, hovering: false })
+  const timer = useRef()
   const drag = useRef()
   const delay = useRef()
 
@@ -62,63 +61,18 @@ function Dock({ items, prefs: p, hidden, geo: g }) {
   const offset = Math.min(g.side ? 115 : 130, Math.max(0, (g.span - 16) / 2))
   const anchor = Math.max(offset, Math.min(g.span - offset, axis))
 
-  function paintIcons() {
-    const state = motion.current
-    state.frame = 0
-    const focus = state.pointer ?? over
-    if (!row.current) return
-    const cells = row.current.children
-    const magnify = over >= 0 && !hasPreview && !hidden && p.motion && !window.matchMedia('(prefers-reduced-motion: reduce)').matches
-    for (let i = 0; i < cells.length; i++) {
-      const glyph = cells[i].firstElementChild
-      let transform = ''
-      if (magnify) {
-        const { x, y, scale } = iconPose(i - focus, p.position, g.size, p.zoom)
-        transform = 'translate3d(' + x.toFixed(2) + 'px,' + y.toFixed(2) + 'px,0) scale(' + scale.toFixed(4) + ')'
-      }
-      if (glyph.dataset.pose !== transform) {
-        glyph.dataset.pose = transform
-        glyph.style.transform = transform
-      }
-    }
-  }
-
-  // Keep pointer motion local to the renderer. Only slot changes update React.
-  function follow(e) {
-    if (hidden || hasPreview || !p.motion || drag.current) return
-    const state = motion.current
-    state.pointer = pointerSlot(g, e.clientX, e.clientY, entries.length)
-    if (!state.frame) state.frame = requestAnimationFrame(paintIcons)
-  }
-
-  React.useLayoutEffect(() => {
-    const state = motion.current
-    if (state.frame) cancelAnimationFrame(state.frame)
-    paintIcons()
-    return () => {
-      if (state.frame) cancelAnimationFrame(state.frame)
-      state.frame = 0
-    }
-  }, [over, hasPreview, hidden, g.step, g.size, entries.length, p.motion, p.zoom, p.position, items])
-
   function leave() {
     clearTimeout(delay.current)
     delay.current = setTimeout(() => {
-      motion.current.pointer = null
-      motion.current.hovering = false
       setOver(-1)
       call('hover', false)
-    }, hasPreview ? 110 : 45)
+    }, 110)
   }
 
   function enter(index) {
     clearTimeout(delay.current)
-    if (!motion.current.hovering) {
-      motion.current.hovering = true
-      call('hover', true)
-    }
+    call('hover', true)
     if (index !== over) {
-      motion.current.pointer = index
       setShown(false)
       setOver(index)
       setPage(0)
@@ -127,8 +81,6 @@ function Dock({ items, prefs: p, hidden, geo: g }) {
 
   useEffect(() => {
     if (hidden) {
-      motion.current.pointer = null
-      motion.current.hovering = false
       setOver(-1)
       call('hover', false)
     }
@@ -155,15 +107,13 @@ function Dock({ items, prefs: p, hidden, geo: g }) {
     }
   }, [hasPreview, win?.hwnd, g.x, g.y, g.w, g.h, anchor, p.position, g.thick])
 
-  function click(it, button) {
+  function click(it) {
     setShown(false)
     call('unpreview')
-    if (p.bounce && !it.wins?.length && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-      const art = button.querySelector('.art')
-      for (const animation of art.getAnimations()) {
-        if (animation.id === 'dock-launch') animation.cancel()
-      }
-      art.animate(bounceFrames(p.position), { id: 'dock-launch', duration: 395 })
+    if (p.bounce && !it.wins?.length) {
+      clearTimeout(timer.current)
+      setJump(it.path || it.key)
+      timer.current = setTimeout(() => setJump(''), 510)
     }
     if (it.key) call('system', it.key)
     else call('open', it.path)
@@ -202,9 +152,23 @@ function Dock({ items, prefs: p, hidden, geo: g }) {
       >
         <div className="reflection" />
       </GlassCard>
-      <div className="row" ref={row} onPointerMove={follow}>
+      <div className="row">
         {entries.map((it, i) => {
           const key = it.path || it.key
+          const distance = Math.abs(i - over)
+          const factor =
+            over < 0 || !p.motion || hasPreview ? 0 : distance === 0 ? 1 : distance === 1 ? 0.36 : 0
+          const scale = 1 + (p.zoom - 1) * factor
+          const shift =
+            over < 0 || !p.motion || hasPreview
+              ? 0
+              : Math.sign(i - over) *
+                Math.min(1, distance === 1 ? 0.57 : 0.73) *
+                g.size *
+                (p.zoom - 1)
+          const lift = (scale - 1) * g.size * 0.5
+          const x = g.side ? (p.position === 'left' ? lift : -lift) : shift
+          const y = g.side ? shift : -lift
           return (
             <button
               key={key}
@@ -213,7 +177,7 @@ function Dock({ items, prefs: p, hidden, geo: g }) {
               onMouseEnter={() => enter(i)}
               onClick={event => {
                 playIconClick(event.currentTarget, p.clickMotion)
-                click(it, event.currentTarget)
+                click(it)
               }}
               onContextMenu={e => {
                 e.preventDefault()
@@ -241,12 +205,9 @@ function Dock({ items, prefs: p, hidden, geo: g }) {
                 }
               }}
             >
-              <div className="glyph" style={{
-                transition: p.motion ? 'transform 85ms cubic-bezier(.18,.82,.22,1)' : 'none',
-                pointerEvents: 'none',
-              }}>
+              <div className="glyph" style={{ transform: `translate(${x}px,${y}px) scale(${scale})` }}>
                 <span className="click-ring" aria-hidden="true" />
-                <div className="art">
+                <div className={jump === key ? 'art jumping' : 'art'}>
                   <DockIcon item={it} pack={p.dockPack}>
                     {it.key === 'calendar' ? (
                       <Calendar />
