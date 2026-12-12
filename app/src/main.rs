@@ -12,7 +12,12 @@ use std::{
     },
     time::{Duration, Instant},
 };
+#[cfg(all(windows, feature = "native-gpu"))]
+mod bench;
 mod config;
+#[cfg(all(windows, feature = "native-gpu"))]
+mod glass;
+const NATIVE: bool = cfg!(all(windows, feature = "native-gpu"));
 #[cfg(windows)]
 mod icon_cache;
 #[cfg(windows)]
@@ -116,6 +121,10 @@ fn run() -> Result<()> {
     if args.get(1).is_some_and(|v| v == "--apply-update") {
         return update::apply(&args[2..]);
     }
+    #[cfg(all(windows, feature = "native-gpu"))]
+    if args.get(1).is_some_and(|v| v == "--bench") {
+        return bench::run();
+    }
     let dir = data_path();
     fs::create_dir_all(&dir)?;
     let lock = fs::OpenOptions::new()
@@ -128,7 +137,11 @@ fn run() -> Result<()> {
     }
     let mut cfg = Config::load(&dir)?;
     cfg.prefs["autoStart"] = json!(platform::startup_enabled()?);
-    let _assets = webview::mount()?;
+    let _assets = if NATIVE {
+        None
+    } else {
+        Some(webview::mount()?)
+    };
     let mut bridge = webview::Bridge::default();
     let mut host = platform::Host::new()?;
     let (tx, rx) = mpsc::channel();
@@ -141,18 +154,22 @@ fn run() -> Result<()> {
     app.sync(&mut windows);
     let mut surfaces = HashMap::new();
     #[cfg(windows)]
-    icon_cache::start(sender.clone());
+    if !NATIVE {
+        icon_cache::start(sender.clone());
+    }
     platform::subscribe(sender);
     app.refresh();
     if args.get(1).is_some_and(|v| v == "--rollback") {
         app.notification = Some("更新未完成，已恢复到上一版".into());
     }
 
+    let mut first = true;
     loop {
         while let Ok(e) = rx.try_recv() {
             match e {
                 #[cfg(windows)]
                 Event::Icons(images) => app.dirty |= icon_cache::install(images),
+                Event::Tone(_) if NATIVE => platform::feedback(),
                 Event::Tone(volume) => host.web_send(
                     "finder",
                     &json!({"type":"volume-feedback","data":volume}).to_string(),
@@ -173,9 +190,22 @@ fn run() -> Result<()> {
         }
         if app.dirty {
             app.dirty = false;
-            let frames = app.web_frames();
+            let frames = if NATIVE {
+                app.frames()
+            } else {
+                app.web_frames()
+            };
             host.present(&frames, &mut surfaces, &app)?;
-            bridge.publish(&app, &host, &frames);
+            if NATIVE {
+                if first && args.get(1).is_some_and(|v| v == "--updated") {
+                    if let Some(flag) = args.get(2) {
+                        update::confirm(Path::new(flag))?;
+                    }
+                }
+                first = false;
+            } else {
+                bridge.publish(&app, &host, &frames);
+            }
         }
         if let Some(msg) = app.notification.take() {
             host.notify(&msg);
@@ -195,6 +225,7 @@ fn run() -> Result<()> {
             #[cfg(windows)]
             Input::Devices => app.refresh(),
 
+            Input::Action(key) if NATIVE => app.command(&key),
             Input::Action(key) => app.web_command(&mut host, &key)?,
             #[cfg(windows)]
             Input::WebWarning(warning) => app.notification = Some(warning),
@@ -226,7 +257,9 @@ fn run() -> Result<()> {
                 }
             }
             Input::Drop(paths) => app.add_paths(paths),
-            Input::Key(key) if key == "Escape" => host.web_send("quick", r#"{"type":"escape"}"#),
+            Input::Key(key) if !NATIVE && key == "Escape" => {
+                host.web_send("quick", r#"{"type":"escape"}"#)
+            }
             Input::Key(key) => app.key(&key),
             Input::Paste(value) => app.paste(value),
             Input::Point(kind, x, y, button) => {

@@ -1079,7 +1079,7 @@ impl App {
             dock.hit(rect(0., 0., area.w, area.h), "edge")
         } else {
             let slab = pos(margin, edge, span, thick);
-            dock.glass(slab, thick * 0.33, bg("dockOpacity"));
+            dock.glass(slab, 26., bg("dockOpacity"));
             dock.hit(slab, "");
             for (i, (pin, wins)) in self.items.iter().enumerate() {
                 let axis = margin + 19. + (i as f32 + 0.5) * step;
@@ -1197,11 +1197,20 @@ impl App {
                 && (self.full || self.overlap && self.reveal.is_none_or(|t| t > Instant::now()));
             let h = if tuck { 2. } else { 39. };
             let mut bar = Scene::new(Kind::Bar, rect(a.x, a.y, a.w, h), m.scale);
-            bar.block(
-                rect(0., 0., a.w, h),
-                0.,
-                if tuck { 0x01000000 } else { bg("barOpacity") },
-            );
+            if tuck {
+                bar.block(rect(0., 0., a.w, h), 0., 0x01000000)
+            } else {
+                let tint = match p.text("theme") {
+                    "pearl" => 0xf4f8ff,
+                    "ink" => 0x10121b,
+                    _ => 0x19324c,
+                };
+                bar.glass(
+                    rect(0., 0., a.w, 34.),
+                    12.,
+                    (bg("barOpacity") & 0xff000000) | tint,
+                );
+            }
             bar.hit(rect(0., 0., a.w, h), "");
             if !tuck {
                 self.bar(&mut bar, a.w, ink)

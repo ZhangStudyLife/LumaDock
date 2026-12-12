@@ -1,0 +1,321 @@
+//! Native port of Liquid Glass UI's tinted card pass (LICENSE-liquid-glass).
+//! A surface only needs a shader pass when its geometry or tint changes.
+use crate::*;
+use paint::rect;
+use std::{
+    ffi::{CStr, CString},
+    ptr::{null, null_mut},
+};
+use windows_sys::Win32::{
+    Foundation::*,
+    Graphics::{Gdi::*, OpenGL::*},
+    UI::WindowsAndMessaging::*,
+};
+
+pub struct Surface {
+    pub w: u32,
+    pub h: u32,
+    pub data: Vec<u8>,
+    pub exact: bool,
+}
+impl Surface {
+    fn baked(color: u32) -> Self {
+        let bytes: &[u8] = match color {
+            0x243e5b => include_bytes!("../glass/243e5b.png"),
+            0xedf5ff => include_bytes!("../glass/edf5ff.png"),
+            0x181921 => include_bytes!("../glass/181921.png"),
+            0x19324c => include_bytes!("../glass/19324c.png"),
+            0xf4f8ff => include_bytes!("../glass/f4f8ff.png"),
+            0x10121b => include_bytes!("../glass/10121b.png"),
+            _ => include_bytes!("../glass/edf4ff.png"),
+        };
+        let mut decoder = png::Decoder::new(bytes).read_info().unwrap();
+        let mut data = vec![0; decoder.output_buffer_size()];
+        let info = decoder.next_frame(&mut data).unwrap();
+        for pixel in data.chunks_exact_mut(4) {
+            pixel.swap(0, 2)
+        }
+        Self {
+            w: info.width,
+            h: info.height,
+            data,
+            exact: false,
+        }
+    }
+    pub fn slices(&self, r: Rect, rad: f32) -> Vec<(Rect, Rect)> {
+        let cut = if self.h == 68 { 26. } else { 54. };
+        let dx = rad.min(r.w * 0.49).min(r.h * 0.49);
+        let x = [0., cut, self.w as f32 - cut, self.w as f32];
+        let y = [0., cut, self.h as f32 - cut, self.h as f32];
+        let u = [r.x, r.x + dx, r.x + r.w - dx, r.x + r.w];
+        let v = [r.y, r.y + dx, r.y + r.h - dx, r.y + r.h];
+        let mut out = vec![];
+        for j in 0..3 {
+            for i in 0..3 {
+                out.push((
+                    rect(x[i], y[j], x[i + 1] - x[i], y[j + 1] - y[j]),
+                    rect(u[i], v[j], u[i + 1] - u[i], v[j + 1] - v[j]),
+                ));
+            }
+        }
+        out
+    }
+}
+#[derive(Default)]
+pub struct Textures {
+    cache: HashMap<(u32, u32, u32, u32), Surface>,
+}
+impl Textures {
+    pub fn get(&mut self, r: Rect, rad: f32, c: u32, scale: f32) -> &Surface {
+        let w = r.w.round().max(1.) as u32;
+        let h = r.h.round().max(1.) as u32;
+        let color = c & 0xffffff;
+        let key = (w, h, rad.to_bits(), color);
+        if !self.cache.contains_key(&key) {
+            let output =
+                unsafe { shade(w, h, rad, color, scale) }.unwrap_or_else(|| Surface::baked(color));
+            if self.cache.len() >= 5
+                || self.cache.values().map(|s| s.data.len()).sum::<usize>() + output.data.len()
+                    > 6 * 1024 * 1024
+            {
+                self.cache.clear()
+            }
+            self.cache.insert(key, output);
+        }
+        &self.cache[&key]
+    }
+}
+
+struct Context {
+    window: HWND,
+    dc: HDC,
+    gl: HGLRC,
+}
+impl Drop for Context {
+    fn drop(&mut self) {
+        unsafe {
+            wglMakeCurrent(null_mut(), null_mut());
+            if !self.gl.is_null() {
+                wglDeleteContext(self.gl);
+            }
+            ReleaseDC(self.window, self.dc);
+            DestroyWindow(self.window);
+        }
+    }
+}
+impl Context {
+    unsafe fn open() -> Option<Self> {
+        let name: Vec<u16> = "STATIC\0".encode_utf16().collect();
+        let window = CreateWindowExW(
+            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            name.as_ptr(),
+            null(),
+            WS_POPUP,
+            0,
+            0,
+            1,
+            1,
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            null(),
+        );
+        if window.is_null() {
+            return None;
+        }
+        let dc = GetDC(window);
+        let mut ctx = Self {
+            window,
+            dc,
+            gl: null_mut(),
+        };
+        let spec = PIXELFORMATDESCRIPTOR {
+            nSize: std::mem::size_of::<PIXELFORMATDESCRIPTOR>() as u16,
+            nVersion: 1,
+            dwFlags: PFD_DRAW_TO_WINDOW | PFD_SUPPORT_OPENGL,
+            iPixelType: PFD_TYPE_RGBA,
+            cColorBits: 32,
+            cAlphaBits: 8,
+            ..Default::default()
+        };
+        let pf = ChoosePixelFormat(dc, &spec);
+        if pf == 0 || SetPixelFormat(dc, pf, &spec) == 0 {
+            return None;
+        }
+        ctx.gl = wglCreateContext(dc);
+        if ctx.gl.is_null() || wglMakeCurrent(dc, ctx.gl) == 0 {
+            return None;
+        }
+        Some(ctx)
+    }
+}
+macro_rules! gl {
+    ($name:literal,$ty:ty) => {{
+        let f = wglGetProcAddress(concat!($name, "\0").as_ptr())?;
+        if (f as usize) <= 3 || f as usize == usize::MAX {
+            return None;
+        }
+        std::mem::transmute::<_, $ty>(f)
+    }};
+}
+unsafe fn shade(w: u32, h: u32, r: f32, color: u32, scale: f32) -> Option<Surface> {
+    if w > 16384 || h > 16384 || w as u64 * h as u64 > 8_388_608 {
+        return None;
+    }
+    let _ctx = Context::open()?;
+    let create = gl!("glCreateShader", unsafe extern "system" fn(u32) -> u32);
+    let source = gl!(
+        "glShaderSource",
+        unsafe extern "system" fn(u32, i32, *const *const i8, *const i32)
+    );
+    let compile = gl!("glCompileShader", unsafe extern "system" fn(u32));
+    let attach = gl!("glAttachShader", unsafe extern "system" fn(u32, u32));
+    let shader_status = gl!(
+        "glGetShaderiv",
+        unsafe extern "system" fn(u32, u32, *mut i32)
+    );
+    let program = gl!("glCreateProgram", unsafe extern "system" fn() -> u32)();
+    let mut status = 0;
+    for (kind,src) in [(0x8b31,"#version 330 core\nvoid main(){gl_Position=vec4(vec2((gl_VertexID<<1)&2,gl_VertexID&2)*2.-1.,0.,1.);}"),(0x8b30,include_str!("../glass/card.frag"))]{
+ let shader=create(kind);
+ let src=CString::new(src).ok()?;
+ source(shader,1,&src.as_ptr(),null());
+ compile(shader);shader_status(shader,0x8b81,&mut status);
+ if status!=1{return None}
+ attach(program,shader);
+ }
+    gl!("glLinkProgram", unsafe extern "system" fn(u32))(program);
+    gl!(
+        "glGetProgramiv",
+        unsafe extern "system" fn(u32, u32, *mut i32)
+    )(program, 0x8b82, &mut status);
+    if status != 1 {
+        return None;
+    }
+    gl!("glUseProgram", unsafe extern "system" fn(u32))(program);
+    let mut framebuffer = 0;
+    let mut renderbuffer = 0;
+    let mut vao = 0;
+    gl!(
+        "glGenVertexArrays",
+        unsafe extern "system" fn(i32, *mut u32)
+    )(1, &mut vao);
+    gl!("glBindVertexArray", unsafe extern "system" fn(u32))(vao);
+    gl!(
+        "glGenFramebuffers",
+        unsafe extern "system" fn(i32, *mut u32)
+    )(1, &mut framebuffer);
+    gl!("glBindFramebuffer", unsafe extern "system" fn(u32, u32))(0x8d40, framebuffer);
+    gl!(
+        "glGenRenderbuffers",
+        unsafe extern "system" fn(i32, *mut u32)
+    )(1, &mut renderbuffer);
+    gl!("glBindRenderbuffer", unsafe extern "system" fn(u32, u32))(0x8d41, renderbuffer);
+    gl!(
+        "glRenderbufferStorage",
+        unsafe extern "system" fn(u32, u32, i32, i32)
+    )(0x8d41, 0x8058, w as i32, h as i32);
+    gl!(
+        "glFramebufferRenderbuffer",
+        unsafe extern "system" fn(u32, u32, u32, u32)
+    )(0x8d40, 0x8ce0, 0x8d41, renderbuffer);
+    if gl!(
+        "glCheckFramebufferStatus",
+        unsafe extern "system" fn(u32) -> u32
+    )(0x8d40)
+        != 0x8cd5
+    {
+        return None;
+    }
+    let location = gl!(
+        "glGetUniformLocation",
+        unsafe extern "system" fn(u32, *const i8) -> i32
+    );
+    let loc = |name: &str| location(program, CString::new(format!("u{name}")).unwrap().as_ptr());
+    let one = gl!("glUniform1f", unsafe extern "system" fn(i32, f32));
+    let two = gl!("glUniform2f", unsafe extern "system" fn(i32, f32, f32));
+    let three = gl!("glUniform3f", unsafe extern "system" fn(i32, f32, f32, f32));
+    let four = gl!(
+        "glUniform4f",
+        unsafe extern "system" fn(i32, f32, f32, f32, f32)
+    );
+    let unit = h as f32 / 120.;
+    let radius = (r.min(w.min(h) as f32 * 0.5 - 0.5) / unit).max(0.);
+    let rgb = |shift: u32| ((color >> shift) & 255) as f32 / 255.;
+    for (name, v) in [
+        ("Unit", unit),
+        ("DevicePx", 1. / unit),
+        ("CssPx", scale / unit),
+        ("Radius", radius),
+        ("FieldRadius", radius),
+        ("Bevel", (radius * 1.2).clamp(2., 50.4)),
+        ("Band", 12.348),
+        ("EdgeClear", 0.2),
+        ("EdgeBand", 0.245),
+        ("BendCurve", 12.),
+        ("FrostEdge", 1.),
+        ("Saturation", 1.5),
+        ("Rim", 0.000055),
+        ("Inner", 0.00001),
+        ("TopRefl", 0.00003),
+        ("TopBase", 0.000002),
+        ("Caustic", 0.000008),
+        ("RimWidth", 1.),
+        ("Fresnel", 0.02),
+        ("ShadowSoft", 20.),
+        ("Fall", 1.),
+    ] {
+        one(loc(name), v)
+    }
+    two(loc("Size"), w as f32, h as f32);
+    for name in ["Center", "Half"] {
+        two(loc(name), w as f32 / (2. * unit), 60.)
+    }
+    two(loc("LightDir"), -0.7, -0.7);
+    two(loc("Under"), 0., 1.);
+    for name in ["Surface", "Color"] {
+        three(loc(name), rgb(16), rgb(8), rgb(0))
+    }
+    for name in ["Corners", "FieldCorners"] {
+        four(loc(name), radius, radius, radius, radius)
+    }
+    four(loc("Mirror"), 0., 0., 10., 0.);
+    four(loc("BlobLook"), rgb(16), rgb(8), rgb(0), 1.);
+    four(loc("BlobMat"), 0., 0., 1.6, 0.35);
+    four(loc("AroundBox"), 0., 0., 1., 1.);
+    four(loc("Bezel"), 0., 0., 1., 0.);
+    four(loc("Light"), 0., 0., 1., 0.);
+    glViewport(0, 0, w as i32, h as i32);
+    glDrawArrays(4, 0, 3);
+    let mut data = vec![0u8; (w * h * 4) as usize];
+    glReadPixels(
+        0,
+        0,
+        w as i32,
+        h as i32,
+        0x80e1,
+        0x1401,
+        data.as_mut_ptr().cast(),
+    );
+    if glGetError() != 0 || data[((h / 2 * w + w / 2) * 4 + 3) as usize] < 240 {
+        return None;
+    }
+    let stride = w as usize * 4;
+    for row in 0..h as usize / 2 {
+        let (top, bottom) = data.split_at_mut((h as usize - 1 - row) * stride);
+        top[row * stride..(row + 1) * stride].swap_with_slice(&mut bottom[..stride]);
+    }
+    let renderer = glGetString(0x1f01);
+    if !renderer.is_null() {
+        let gpu = CStr::from_ptr(renderer.cast()).to_string_lossy();
+        if let Some(dir) = std::env::var_os("LUMA_BENCH_DIR") {
+            let _ = fs::write(PathBuf::from(dir).join("renderer.txt"), gpu.as_bytes());
+        }
+    }
+    Some(Surface {
+        w,
+        h,
+        data,
+        exact: true,
+    })
+}

@@ -66,7 +66,7 @@ unsafe extern "system" fn proc(w: HWND, m: u32, p: WPARAM, l: LPARAM) -> LRESULT
         if let Some(ret) = edge::route(w, k, m, p, l) {
             return ret;
         }
-        if m == WM_KILLFOCUS {
+        if !cfg!(feature = "native-gpu") && m == WM_KILLFOCUS {
             return DefWindowProcW(w, m, p, l);
         }
     }
@@ -547,12 +547,18 @@ unsafe fn create_surface(kind: Kind, name: &str, r: Rect, scale: f32) -> Result<
     Ok(hwnd)
 }
 
+#[cfg(feature = "native-gpu")]
+#[path = "painter.rs"]
+pub(crate) mod painter;
 #[path = "panels.rs"]
 mod panels;
 pub struct Host {
+    #[cfg(feature = "native-gpu")]
+    painter: painter::Painter,
     panels: panels::Panels,
 
     main: HWND,
+    #[cfg(not(feature = "native-gpu"))]
     engine: edge::Engine,
     views: HashMap<Kind, std::rc::Rc<edge::View>>,
     windows: HashMap<Kind, HWND>,
@@ -639,7 +645,10 @@ impl Host {
             }
             Ok(Self {
                 main,
+                #[cfg(not(feature = "native-gpu"))]
                 engine: edge::Engine::new()?,
+                #[cfg(feature = "native-gpu")]
+                painter: painter::Painter::new()?,
                 views: HashMap::new(),
                 panels: Default::default(),
                 windows: HashMap::new(),
@@ -822,97 +831,198 @@ impl Host {
                 self.shortcut = short.into();
             }
             self.appbar(app.cfg.on("top").then(|| app.monitor()));
-            self.windows.retain(|kind, hwnd| {
-                let retain = frames.iter().any(|s| s.kind == *kind);
-                if !retain {
-                    KINDS.with(|m| m.borrow_mut().remove(&(*hwnd as usize)));
-                    self.views.remove(kind);
-                    DestroyWindow(*hwnd);
-                    saved.remove(kind);
+            #[cfg(feature = "native-gpu")]
+            {
+                if !frames.iter().any(|s| s.thumb.is_some()) {
+                    if let Some(t) = self.thumb.take() {
+                        DwmUnregisterThumbnail(t);
+                    }
                 }
-                retain
-            });
-            for frame in frames.iter().filter(|f| f.kind != Kind::Panel) {
-                if saved.get(&frame.kind) == Some(frame) {
-                    continue;
+                self.windows.retain(|kind, w| {
+                    if frames.iter().any(|s| s.kind == *kind) {
+                        true
+                    } else {
+                        KINDS.with(|map| map.borrow_mut().remove(&(*w as usize)));
+                        DestroyWindow(*w);
+                        saved.remove(kind);
+                        false
+                    }
+                });
+                for s in frames {
+                    if saved.get(&s.kind) == Some(s) {
+                        continue;
+                    }
+                    let fresh = !self.windows.contains_key(&s.kind);
+                    let w = *self.windows.entry(s.kind).or_insert_with(|| {
+                        let ex = WS_EX_LAYERED
+                            | WS_EX_TOPMOST
+                            | WS_EX_TOOLWINDOW
+                            | if s.kind == Kind::Panel {
+                                0
+                            } else {
+                                WS_EX_NOACTIVATE
+                            };
+                        let w = CreateWindowExW(
+                            ex,
+                            class().as_ptr(),
+                            wide("Luma Dock").as_ptr(),
+                            WS_POPUP,
+                            0,
+                            0,
+                            1,
+                            1,
+                            null_mut(),
+                            null_mut(),
+                            GetModuleHandleW(null()),
+                            null(),
+                        );
+                        KINDS.with(|m| m.borrow_mut().insert(w as usize, s.kind));
+                        if s.kind == Kind::Dock {
+                            DragAcceptFiles(w, 1)
+                        }
+                        w
+                    });
+                    self.painter.draw(w, s)?;
+                    if fresh {
+                        if s.kind == Kind::Panel {
+                            ShowWindow(w, SW_SHOW);
+                            SetForegroundWindow(w);
+                        } else {
+                            ShowWindow(w, SW_SHOWNOACTIVATE);
+                        }
+                    }
+                    if let Some(src) = s.thumb {
+                        if let Some(t) = self.thumb.take() {
+                            DwmUnregisterThumbnail(t);
+                        }
+                        let mut thumb = 0;
+                        if DwmRegisterThumbnail(w, src as usize as HWND, &mut thumb) >= 0 {
+                            let mut size = SIZE::default();
+                            DwmQueryThumbnailSourceSize(thumb, &mut size);
+                            let k = (228. * s.scale / size.cx.max(1) as f32)
+                                .min(134. * s.scale / size.cy.max(1) as f32);
+                            let width = (size.cx as f32 * k) as i32;
+                            let height = (size.cy as f32 * k) as i32;
+                            let left = (s.area.w as i32 - width) / 2;
+                            let top = (s.area.h as i32 + (32. * s.scale) as i32 - height) / 2;
+                            let props = DWM_THUMBNAIL_PROPERTIES {
+                                dwFlags: DWM_TNP_RECTDESTINATION
+                                    | DWM_TNP_VISIBLE
+                                    | DWM_TNP_OPACITY,
+                                rcDestination: RECT {
+                                    left,
+                                    top,
+                                    right: left + width,
+                                    bottom: top + height,
+                                },
+                                opacity: 255,
+                                fVisible: 1,
+                                ..Default::default()
+                            };
+                            DwmUpdateThumbnailProperties(thumb, &props);
+                            self.thumb = Some(thumb);
+                        }
+                    }
+                    saved.insert(s.kind, s.clone());
                 }
-                let r = frame.area;
-                let name = match frame.kind {
-                    Kind::Dock => "dock",
-                    Kind::Bar => "finder",
-                    Kind::Panel if app.panel == "settings" => "settings",
-                    Kind::Panel => "quick",
-                    Kind::Preview => continue,
-                };
-                let settings = name == "settings";
-                let popup = frame.kind == Kind::Panel;
-                let fresh = !self.windows.contains_key(&frame.kind);
-                let hwnd = if fresh {
-                    let hwnd = create_surface(frame.kind, name, r, frame.scale)?;
-                    self.windows.insert(frame.kind, hwnd);
-                    self.views
-                        .insert(frame.kind, self.engine.create(hwnd, name)?);
-                    hwnd
-                } else {
-                    self.windows[&frame.kind]
-                };
-                if !settings {
-                    SetWindowPos(
-                        hwnd,
-                        HWND_TOPMOST,
-                        r.x.round() as i32,
-                        r.y.round() as i32,
-                        r.w.round() as i32,
-                        r.h.round() as i32,
-                        SWP_NOACTIVATE | SWP_NOOWNERZORDER,
-                    );
-                    if matches!(frame.kind, Kind::Dock | Kind::Bar) {
-                        let hit = frame.hits[0].0;
-                        // Clip the unused preview area so underlying desktop windows receive input.
-                        let grow =
-                            if frame.kind == Kind::Dock && hit.h.min(hit.w) > 3. * frame.scale {
+            }
+            #[cfg(not(feature = "native-gpu"))]
+            {
+                self.windows.retain(|kind, hwnd| {
+                    let retain = frames.iter().any(|s| s.kind == *kind);
+                    if !retain {
+                        KINDS.with(|m| m.borrow_mut().remove(&(*hwnd as usize)));
+                        self.views.remove(kind);
+                        DestroyWindow(*hwnd);
+                        saved.remove(kind);
+                    }
+                    retain
+                });
+                for frame in frames.iter().filter(|f| f.kind != Kind::Panel) {
+                    if saved.get(&frame.kind) == Some(frame) {
+                        continue;
+                    }
+                    let r = frame.area;
+                    let name = match frame.kind {
+                        Kind::Dock => "dock",
+                        Kind::Bar => "finder",
+                        Kind::Panel if app.panel == "settings" => "settings",
+                        Kind::Panel => "quick",
+                        Kind::Preview => continue,
+                    };
+                    let settings = name == "settings";
+                    let popup = frame.kind == Kind::Panel;
+                    let fresh = !self.windows.contains_key(&frame.kind);
+                    let hwnd = if fresh {
+                        let hwnd = create_surface(frame.kind, name, r, frame.scale)?;
+                        self.windows.insert(frame.kind, hwnd);
+                        self.views
+                            .insert(frame.kind, self.engine.create(hwnd, name)?);
+                        hwnd
+                    } else {
+                        self.windows[&frame.kind]
+                    };
+                    if !settings {
+                        SetWindowPos(
+                            hwnd,
+                            HWND_TOPMOST,
+                            r.x.round() as i32,
+                            r.y.round() as i32,
+                            r.w.round() as i32,
+                            r.h.round() as i32,
+                            SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+                        );
+                        if matches!(frame.kind, Kind::Dock | Kind::Bar) {
+                            let hit = frame.hits[0].0;
+                            // Clip the unused preview area so underlying desktop windows receive input.
+                            let grow = if frame.kind == Kind::Dock
+                                && hit.h.min(hit.w) > 3. * frame.scale
+                            {
                                 (8. * frame.scale) as i32
                             } else {
                                 0
                             };
-                        let bounds = RECT {
-                            left: hit.x.floor() as i32 - grow,
-                            top: hit.y.floor() as i32 - grow,
-                            right: (hit.x + hit.w).ceil() as i32 + grow,
-                            bottom: (hit.y + hit.h).ceil() as i32 + grow,
-                        };
-                        if frame.kind == Kind::Dock {
-                            // A Win32 region clips composition as well as input. Wait for the
-                            // 110 ms preview grace + 85 ms shrink, or the 240 ms slide to finish.
-                            KillTimer(hwnd, FINISH_DOCK_TRANSITION);
-                            NEXT_CLIP.with(|next| next.set(None));
-                            let shrinking = saved.get(&Kind::Dock).is_some_and(|last| {
-                                let old = last.hits[0].0;
-                                last.area == frame.area && (old.w > hit.w || old.h > hit.h)
-                            });
-                            if shrinking && SetTimer(hwnd, FINISH_DOCK_TRANSITION, 350, None) != 0 {
-                                NEXT_CLIP.with(|next| next.set(Some(bounds)));
+                            let bounds = RECT {
+                                left: hit.x.floor() as i32 - grow,
+                                top: hit.y.floor() as i32 - grow,
+                                right: (hit.x + hit.w).ceil() as i32 + grow,
+                                bottom: (hit.y + hit.h).ceil() as i32 + grow,
+                            };
+                            if frame.kind == Kind::Dock {
+                                // A Win32 region clips composition as well as input. Wait for the
+                                // 110 ms preview grace + 85 ms shrink, or the 240 ms slide to finish.
+                                KillTimer(hwnd, FINISH_DOCK_TRANSITION);
+                                NEXT_CLIP.with(|next| next.set(None));
+                                let shrinking = saved.get(&Kind::Dock).is_some_and(|last| {
+                                    let old = last.hits[0].0;
+                                    last.area == frame.area && (old.w > hit.w || old.h > hit.h)
+                                });
+                                if shrinking
+                                    && SetTimer(hwnd, FINISH_DOCK_TRANSITION, 350, None) != 0
+                                {
+                                    NEXT_CLIP.with(|next| next.set(Some(bounds)));
+                                } else {
+                                    clip(hwnd, bounds)
+                                }
                             } else {
                                 clip(hwnd, bounds)
                             }
-                        } else {
-                            clip(hwnd, bounds)
                         }
                     }
-                }
-                if fresh {
-                    ShowWindow(hwnd, if popup { SW_SHOW } else { SW_SHOWNOACTIVATE });
-                    if popup {
-                        SetForegroundWindow(hwnd);
+                    if fresh {
+                        ShowWindow(hwnd, if popup { SW_SHOW } else { SW_SHOWNOACTIVATE });
+                        if popup {
+                            SetForegroundWindow(hwnd);
+                        }
                     }
+                    saved.insert(frame.kind, frame.clone());
                 }
-                saved.insert(frame.kind, frame.clone());
+                self.panels.present(
+                    frames.iter().find(|f| f.kind == Kind::Panel),
+                    app,
+                    &self.engine,
+                )?;
             }
-            self.panels.present(
-                frames.iter().find(|f| f.kind == Kind::Panel),
-                app,
-                &self.engine,
-            )?;
             Ok(())
         }
     }

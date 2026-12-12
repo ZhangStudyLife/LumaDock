@@ -84,6 +84,28 @@ jobs:
           name: ${{ matrix.arch }}
           path: release/*
           if-no-files-found: error
+  gpu:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/refactor/native'
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.93.0
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: native-gpu
+          cache-on-failure: true
+      - run: cargo build --locked --features native-gpu --release
+      - shell: pwsh
+        run: |
+          New-Item -Type Directory -Path gpu | Out-Null
+          Copy-Item target/release/lumadock.exe gpu/LumaDock.exe
+          Copy-Item -Recurse LICENSE,LICENSE-liquid-glass,licenses gpu/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-gpu
+          path: gpu/*
   deb:
     needs: build
     strategy:
