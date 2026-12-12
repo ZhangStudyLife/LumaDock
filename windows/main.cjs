@@ -21,6 +21,9 @@ const weather = weatherService.create()
 
 const smoke = process.argv.includes('--smoke-test')
 app.setName('Luma Dock')
+// All app documents are local and sandboxed. This is a soft process limit,
+// Chromium can still separate renderers when required.
+app.commandLine.appendSwitch('renderer-process-limit','1')
 if (smoke) {
   app.setPath('userData', fs.mkdtempSync(path.join(app.getPath('temp'), 'luma-test-')))
 }
@@ -406,19 +409,20 @@ function layout() {
   send()
 }
 
-function send() {
+const delivered = new WeakMap()
+function send(force) {
   const displays = screen.getAllDisplays().map((d, i) => ({
     id: String(d.id),
     name: d.label || '显示器 ' + (i + 1),
   }))
   const geo = geometry()
   for (const win of winset) {
-    if (win.isDestroyed() || (win === quick && !quickOpen)) continue
-    win.webContents.send('state', {
+    if (win.isDestroyed()) continue
+    const payload = win === dock ? { prefs, geo, hidden } : {
       prefs,
       loginRevision,
       updateInfo: win === settings ? updates.state : undefined,
-      items: win === dock ? items : [],
+      items: [],
       active,
       hidden,
       geo,
@@ -432,7 +436,15 @@ function send() {
       folderPaths: win === quick && quickMode === 'folders' ? folderPaths : undefined,
       fromCenter,
       hotspot: win === quick && quickMode === 'controls' ? hotspot.state : undefined,
-    })
+    }
+    // Rebuild replaces the item array. Never hash or resubmit base64 icons
+    // on unrelated device, media or quick-panel changes.
+    const stamp = JSON.stringify(payload)
+    const prev = delivered.get(win)
+    if (force !== win.webContents && prev?.stamp === stamp && (win !== dock || prev.items === items)) continue
+    delivered.set(win,{stamp,items:win===dock ? items : null})
+    if (win===dock) payload.items=items
+    win.webContents.send('state',payload)
   }
 }
 
@@ -487,7 +499,7 @@ function create(kind, section) {
   wc.setWindowOpenHandler(() => ({ action: 'deny' }))
   wc.on('will-navigate', event => event.preventDefault())
   wc.on('did-finish-load', () => {
-    send()
+    send(wc)
     if (normal) win.show()
   })
 
@@ -1063,7 +1075,7 @@ ipcMain.handle('dock', async (event, cmd, arg) => {
       devices.read()
       break
     case 'ready':
-      send()
+      send(event.sender)
       break
     case 'dock-started':
       if (event.sender === dock?.webContents) confirmStartup()

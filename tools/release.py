@@ -10,13 +10,13 @@ import subprocess
 import sys
 
 BASE = "3520caddaf2f958fad52d388becba942b7446d67"
-TARGETS = ("win-x64", "win-x86", "wsl22", "wsl24")
+TARGETS = ("win-x64", "win-x86", "ubuntu22", "ubuntu24")
 ROOT = Path("performance")
 
 
 def source_id():
     files = subprocess.check_output(["git", "ls-tree", "-r", "HEAD", "--",
-        "app", "frontend", "Cargo.toml", "Cargo.lock", "bar-layout.json", "bar-style.json",
+        "app", "frontend", "windows", "Cargo.toml", "Cargo.lock", "bar-layout.json", "bar-style.json",
         "folder-shortcuts.json", "settings-links.json", "luma.png", "tools",
         ".github/workflows/ci.yml", ".github/workflows/release.yml"])
     return hashlib.sha256(files).hexdigest()
@@ -41,12 +41,14 @@ def metrics(platform, scene, revision):
     if (data["platform"], data["scenario"], data["revision"], data["warmup"], data["seconds"],
         len(data["runs"])) != (platform, scene, revision, 120, 600, 3):
         raise ValueError(f"Missing or mismatched measurements in {path}")
+    if data.get("desktop") is not True or not re.fullmatch(r"[0-9a-fA-F]{64}",data.get("sha256","")):
+        raise ValueError(f"Missing visible desktop or binary identity: {path}")
     cpu, private = [], []
     for run in data["runs"]:
         rows = run["samples"]
         if len(rows) != 601 or any(abs(row[0] - i) > 1 or not all(
                 isinstance(x, (float, int)) and math.isfinite(x) for x in row)
-                or row[1] < 0 or row[2] <= 0 or row[3] < row[2] or row[4] < 1
+                or len(row)<5 or row[1] < 0 or row[2] <= 0 or row[3] < row[2] or row[4] < 1
                 for i, row in enumerate(rows)):
             raise ValueError(f"Invalid samples in {path}")
         if rows[0][1] != 0 or any(a[1] > b[1] for a,b in zip(rows,rows[1:])):
@@ -61,7 +63,7 @@ def check(version):
     report = json.loads((ROOT / "acceptance.json").read_text(encoding="utf8"))
     if (report["revision"], report["version"]) != (revision, version):
         raise ValueError("Candidate changed since acceptance")
-    if any(report[key] is not True for key in ("functional", "smooth", "rollback", "intel_linux")):
+    if any(report[key] is not True for key in ("functional", "smooth", "rollback", "intel_linux", "visual", "hardware_writes", "latency", "gpu_accounted", "stability")):
         raise ValueError("Incomplete manual verification")
     for scene in ("idle", "mixed"):
         baseline = metrics("baseline", scene, BASE)
@@ -69,8 +71,9 @@ def check(version):
             raise ValueError("Baseline too small to evaluate")
         for target in TARGETS:
             actual = metrics(target, scene, revision)
-            if any(new * 10 > old for new, old in zip(actual, baseline)):
-                raise ValueError(f"{scene} {target} exceeds 10% of {baseline}: {actual}")
+            cpu_ms, private_bytes = actual
+            if cpu_ms >= 20 or private_bytes >= 50 * 1024 * 1024:
+                raise ValueError(f"{scene} {target} needs <20 ms/s and <50 MiB: {actual}")
 
 
 if __name__ == "__main__":

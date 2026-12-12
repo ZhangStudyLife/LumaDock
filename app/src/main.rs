@@ -172,6 +172,7 @@ fn run() -> Result<()> {
 
     let began = Instant::now();
     let mut phase = "";
+    let panel_only = audit::path().is_some() && args.iter().any(|a| a == "--audit-panel");
     let mut first = true;
     loop {
         while let Ok(e) = rx.try_recv() {
@@ -206,6 +207,9 @@ fn run() -> Result<()> {
                 app.web_frames()
             };
             if audit::path().is_some() {
+                if panel_only {
+                    frames.retain(|s| s.kind == Kind::Panel);
+                }
                 let outside = app
                     .monitors
                     .iter()

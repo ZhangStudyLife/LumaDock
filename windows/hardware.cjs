@@ -91,6 +91,12 @@ function create({ notify, readonly = false, factory = channel, watchBrightness =
         // Never replace the previous confirmed UI with a superseded I/O reply.
         if (pending[mode].has(key) || (mode === 'brightness' &&
             (pending[mode].has('adjust') || (req.action === 'adjust' && pending[mode].size)))) continue
+        if (mode === 'volume') {
+          for (const item of result.items) {
+            item.monitor = !!state.brightness?.items?.some(p => !p.internal && p.name &&
+              item.name.toLowerCase().startsWith(p.name.toLowerCase() + ' ('))
+          }
+        }
         state[mode] = result
         notify(mode, req.action)
       }

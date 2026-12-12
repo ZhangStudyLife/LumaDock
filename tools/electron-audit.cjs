@@ -9,6 +9,10 @@ module.exports = async function run({ app, dock, topbar, hardware, devices, show
   const frames = []
   async function capture(name, win) {
     let picture
+    if (win.webContents.isOffscreen()) {
+      win.webContents.invalidate()
+      await wait(180)
+    }
     try {
       picture = win.auditFrame || await win.webContents.capturePage(undefined,{stayHidden:true,stayAwake:true})
       if (picture.isEmpty()) throw Error('Empty surface '+name)

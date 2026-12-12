@@ -34,7 +34,7 @@ function Outputs({data,call,d}){
   <div className="hw-caption">播放设备<span>选择设备切换默认输出</span></div>
   <div className="hw-card hw-outputs">
     {data.items?.map(item=>{
-      const Icon=/耳机|head(set|phone)|buds|airpods/i.test(item.name)?Headphones:/HDMI|显示器|Display Audio/i.test(item.name)?Monitor:Speaker
+      const Icon=/耳机|head(set|phone)|buds|airpods/i.test(item.name)?Headphones:item.monitor||/HDMI|显示器|Display Audio/i.test(item.name)?Monitor:Speaker
       return <button className="hw-output" key={item.id} disabled={item.active||!!target} aria-pressed={item.active}
        onClick={async()=>{select(item.id);if(!await call('hardware',{mode:'volume',action:'select',id:item.id}))select(null)}}>
        <i><Icon size={18}/></i>

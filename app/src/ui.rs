@@ -2345,6 +2345,17 @@ mod tests {
         a
     }
     #[test]
+    fn panel_click_preserves_monitor_anchor() {
+        let mut app = state();
+        app.anchor = -512.;
+        let mut panel = Scene::new(Kind::Panel, rect(-900., 60., 372., 438.), 1.5);
+        panel.hit(rect(10., 10., 30., 30.), "");
+        for button in [1, 2] {
+            app.pointer(Kind::Panel, &panel, 30., 30., button);
+        }
+        assert_eq!(app.anchor, -512.);
+    }
+    #[test]
     fn dock_fits_on_scaled_display() {
         let mut a = state();
         for side in ["left", "right", "bottom"] {

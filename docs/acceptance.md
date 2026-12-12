@@ -22,14 +22,14 @@
 
 ```sh
 python3 tools/release.py source-id
-python3 tools/measure.py PID PLATFORM SCENE REVISION performance/PLATFORM-SCENE.json
+python3 tools/measure.py --desktop PID PLATFORM SCENE REVISION performance/PLATFORM-SCENE.json
 python3 tools/release.py check 1.0.0
 ```
 
-- PLATFORM 使用 `baseline`、`win-x86`、`win-x64`、`wsl22`、`wsl24`。SCENE 分别为 `idle` 和 `mixed`。基线 REVISION 用上面的完整提交号，候选程序用对应源码的 source-id。原生 Linux 单独记录，不能替代同机预算。
-- 同一场景以每轮累计 CPU 毫秒数除以秒数，计算每轮私有内存 P95，再分别取三轮中位数。每个目标每一项都必须小于或等于基线的 10%。禁止使用跨机器比值或关闭功能得到的数字填补缺项。
-- 目前仅有隔离 Linux 环境可测，暂停本机 Windows 和 WSL 验证。保留原验收条件。没有有效基线、混合负载、对应候选记录或人工验收时，发布检查必须失败。
-- 人工验收记录 `performance/acceptance.json` 应包含候选的 `revision`、`version` 以及实际核对的 `functional`、`smooth`、`rollback`、`intel_linux` 布尔值。没有验收时不要创建通过记录。
+- PLATFORM 使用 `baseline`、`win-x86`、`win-x64`、`ubuntu22`、`ubuntu24`。基线为固定提交，候选用 source-id。禁用本机 WSL。两种场景分别采样静置和真实日常混合使用。
+- 三轮 CPU 均值取中位数，严格低于 20 ms/s。私有驻留每轮取 P95 再取中位数，严格低于 50 MiB。等于阈值也失败。基线必须保留，无比例门槛。
+- 仅在实际可见完整桌面工作负载下使用 --desktop。计数器还要附进程树、CPU 用户和内核时间、总工作集、Private Bytes、各 GPU 引擎及显存、冷暖启动、长时变化、提交和二进制身份。Windows 的 measure-alpha6.ps1 提供隔离短测，输出 formal=false，不能替代此记录。
+- 人工签核 performance/acceptance.json 包括 revision、version 和 functional、smooth、rollback、intel_linux、visual、hardware_writes、latency、gpu_accounted、stability。缺真实证据不得签核。检查不能代替人工复核原始证据。
 
 ## 版本发布
 

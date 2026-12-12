@@ -5,6 +5,7 @@ param(
   [Parameter(Mandatory)][string]$Revision,
   [Parameter(Mandatory)][string]$Result,
   [string]$Reference,
+  [switch]$PanelOnly,
   [switch]$Render,
   [string]$ReferenceDigest
 )
@@ -28,7 +29,7 @@ if($Kind -eq 'reference'){
   [IO.Compression.ZipFile]::ExtractToDirectory("$root\reference.zip","$bin\resources\app",$true)
 }
 $exe=Join-Path $bin 'LumaDock.exe'
-$meta=@{kind=$Kind;archive=$Digest;reference=$ReferenceDigest;revision=$Revision;exe=(Get-FileHash $exe).Hash;profile=$root;formal=$false}
+$meta=@{panelOnly=[bool]$PanelOnly;capture=[bool]$Render;kind=$Kind;archive=$Digest;reference=$ReferenceDigest;revision=$Revision;exe=(Get-FileHash $exe).Hash;profile=$root;formal=$false}
 if(Test-Path "$bin\resources\app\main.cjs"){
   $meta.main=(Get-FileHash "$bin\resources\app\main.cjs").Hash
 }
@@ -36,6 +37,7 @@ $meta|ConvertTo-Json|Set-Content "$Result\metadata.json"
 $watch=[Diagnostics.Stopwatch]::StartNew()
 $rows=[Collections.Generic.List[object]]::new()
 $arguments=@('--audit-readonly')
+if($PanelOnly){$arguments+='--audit-panel'}
 if($Render){$arguments+='--audit-render'}
 $process=Start-Process -FilePath $exe -WorkingDirectory $bin -ArgumentList $arguments -PassThru -WindowStyle Hidden
 $last=''

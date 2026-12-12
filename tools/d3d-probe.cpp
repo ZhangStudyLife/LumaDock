@@ -14,23 +14,16 @@
 using Microsoft::WRL::ComPtr;
 namespace fs = std::filesystem;
 void check(HRESULT result){ if(FAILED(result)) throw result; }
+#include "control.h"
+#include "lens-trace.h"
 const char shader[]=R"(
-Texture2D behind:register(t0);
-Texture2D track:register(t1);
-SamplerState samp:register(s0);
-cbuffer Parameters:register(b0){float x;float y;float stretch;float press;}
-float4 vs(uint i:SV_VertexID):SV_Position {
-    return float4(float2((i<<1)&2,i&2)*float2(2,-2)+float2(-1,1),0,1);
-}
-float4 ps(float4 p:SV_Position):SV_Target {
-    float2 uv=p.xy/float2(372,512);
-    float2 q=(p.xy-float2(x,y))/float2(22*stretch,15);
-    float r=length(q);
-    float2 offset=q*float2(.012,.009)*press*max(1-r,0);
-    float3 a=behind.Sample(samp,uv-offset).rgb;
-    float4 b=track.Sample(samp,uv+offset);
-    float rim=pow(saturate(1-abs(1-r)),10);
-    return float4(lerp(a,b.rgb,b.a)+rim*.18,1);
+struct Vertex {float4 p:SV_Position;float2 uv:TEXCOORD0;};
+Vertex vs(uint i:SV_VertexID) {
+    Vertex v;
+    float2 uv=float2((i<<1)&2,i&2);
+    v.p=float4(uv*float2(2,-2)+float2(-1,1),0,1);
+    v.uv=float2(uv.x,1-uv.y);
+    return v;
 })";
 int main()try{
     auto root=fs::temp_directory_path()/("luma-audit-"+std::to_string(GetCurrentProcessId()));
@@ -59,40 +52,55 @@ int main()try{
     DWRITE_TEXT_METRICS metrics;check(layout->GetMetrics(&metrics));
     ComPtr<ID3D11Texture2D> target;check(swap->GetBuffer(0,IID_PPV_ARGS(&target)));
     ComPtr<ID3D11RenderTargetView> output;check(dev->CreateRenderTargetView(target.Get(),nullptr,&output));
-    ComPtr<ID3DBlob> vs,ps;
+    ComPtr<ID3DBlob> vs;
     check(D3DCompile(shader,sizeof(shader)-1,nullptr,nullptr,nullptr,"vs","vs_5_0",0,0,&vs,nullptr));
-    check(D3DCompile(shader,sizeof(shader)-1,nullptr,nullptr,nullptr,"ps","ps_5_0",0,0,&ps,nullptr));
     ComPtr<ID3D11VertexShader> vertex;ComPtr<ID3D11PixelShader> pixel;
     check(dev->CreateVertexShader(vs->GetBufferPointer(),vs->GetBufferSize(),nullptr,&vertex));
-    check(dev->CreatePixelShader(ps->GetBufferPointer(),ps->GetBufferSize(),nullptr,&pixel));
+    check(dev->CreatePixelShader(control,sizeof(control),nullptr,&pixel));
     D3D11_TEXTURE2D_DESC td={};td.Width=372;td.Height=512;td.MipLevels=td.ArraySize=td.SampleDesc.Count=1;
     td.Format=d.Format;td.BindFlags=D3D11_BIND_SHADER_RESOURCE;
     ComPtr<ID3D11ShaderResourceView> inputs[2];
     for(UINT i=0;i<2;i++){
         std::vector<UINT> data(372*512);
-        for(UINT n=0;n<data.size();n++)data[n]=i?(abs(int(n/372)-90)<6?0xff2676ed:0):0xffe0e0e0+(n%32);
+        for(UINT n=0;n<data.size();n++)data[n]=i?0:(abs(int(n/372)-422)<4?(n%372<186?0xff2676ed:0xffc6c5c9):0xffdedfe2);
         D3D11_SUBRESOURCE_DATA init={data.data(),372*4,0};
         ComPtr<ID3D11Texture2D> image;check(dev->CreateTexture2D(&td,&init,&image));
-        check(dev->CreateShaderResourceView(image.Get(),nullptr,&inputs[i]));ctx->PSSetShaderResources(i,1,inputs[i].GetAddressOf());
+        check(dev->CreateShaderResourceView(image.Get(),nullptr,&inputs[i]));ctx->PSSetShaderResources(i+1,1,inputs[i].GetAddressOf());
     }
     D3D11_SAMPLER_DESC sd={};sd.Filter=D3D11_FILTER_MIN_MAG_MIP_LINEAR;sd.AddressU=sd.AddressV=sd.AddressW=D3D11_TEXTURE_ADDRESS_CLAMP;sd.MaxLOD=1;sd.ComparisonFunc=D3D11_COMPARISON_NEVER;
-    ComPtr<ID3D11SamplerState> sampler;check(dev->CreateSamplerState(&sd,&sampler));ctx->PSSetSamplers(0,1,sampler.GetAddressOf());
-    D3D11_BUFFER_DESC bd={};bd.ByteWidth=16;bd.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
+    ComPtr<ID3D11SamplerState> sampler;check(dev->CreateSamplerState(&sd,&sampler));for(UINT slot: {1u,2u})ctx->PSSetSamplers(slot,1,sampler.GetAddressOf());
+    D3D11_BUFFER_DESC bd={};bd.ByteWidth=sizeof(trace[0]);bd.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
     ComPtr<ID3D11Buffer> buffer;check(dev->CreateBuffer(&bd,nullptr,&buffer));ctx->PSSetConstantBuffers(0,1,buffer.GetAddressOf());
     D3D11_VIEWPORT vp={0,0,372,512,0,1};ctx->RSSetViewports(1,&vp);
     ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     ctx->VSSetShader(vertex.Get(),nullptr,0);ctx->PSSetShader(pixel.Get(),nullptr,0);
+    ComPtr<ID3D11Texture2D> sample;
+    td.Usage=D3D11_USAGE_STAGING;td.BindFlags=0;td.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+    check(dev->CreateTexture2D(&td,nullptr,&sample));
+    unsigned hashes[2]={};
     auto draw=[&](int i){
-        float u[]={40.f+float(i%120)*2,90,1.25f,.82f};
+        const auto& u=trace[i%120];
         ctx->UpdateSubresource(buffer.Get(),0,nullptr,u,0,0);
         ctx->OMSetRenderTargets(1,output.GetAddressOf(),nullptr);
         ctx->Draw(3,0);
+        if(i==0 || i==40){
+            ctx->CopyResource(sample.Get(),target.Get());
+            D3D11_MAPPED_SUBRESOURCE m{};
+            check(ctx->Map(sample.Get(),0,D3D11_MAP_READ,0,&m));
+            auto& hash=hashes[i==40];
+            for(UINT y=0;y<512;y++){
+                auto pixels=(const BYTE*)m.pData+y*m.RowPitch;
+                for(UINT n=0;n<372*4;n++) hash=(hash^pixels[n])*16777619u;
+            }
+            ctx->Unmap(sample.Get(),0);
+        }
         check(swap->Present(0,0));
     };
     draw(0);phase("idle");Sleep(12000);
     phase("motion");
     for(int i=0;i<600;i++){draw(i);Sleep(16);}
     ctx->Flush();
-    std::ofstream(root/"result.json")<<"{\"feature\":"<<level<<",\"layoutWidth\":"<<metrics.width<<",\"draws\":601}";
+    if(hashes[0]==hashes[1])return 3;
+    std::ofstream(root/"result.json")<<"{\"feature\":"<<level<<",\"layoutWidth\":"<<metrics.width<<",\"rest\":"<<hashes[0]<<",\"held\":"<<hashes[1]<<",\"draws\":601}";
     return 0;
 }catch(HRESULT result){return result;}

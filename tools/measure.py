@@ -1,4 +1,5 @@
 """Passive sampling only. Run once per scenario, on an already running process."""
+import hashlib
 import argparse
 import json
 import math
@@ -20,7 +21,7 @@ def measure(root, seconds):
     known = {}
     previous = {}
     samples = []
-    cpu = 0
+    user = kernel = 0
     start = time.monotonic()
     for i in range(seconds + 1):
         time.sleep(max(0, start + i - time.monotonic()))
@@ -28,7 +29,7 @@ def measure(root, seconds):
             raise RuntimeError("Dock exited during measurement")
         for child in [root, *root.children(recursive=True)]:
             known[child.pid, child.create_time()] = child
-        private = rss = 0
+        private = rss = private_bytes = 0
         for key, proc in list(known.items()):
             try:
                 if not proc.is_running():
@@ -36,18 +37,22 @@ def measure(root, seconds):
                     continue
                 with proc.oneshot():
                     times = proc.cpu_times()
-                    used = times.user + times.system
-                    cpu += max(0, used - previous.get(key, 0 if i else used))
-                    previous[key] = used
+                    old_user, old_system = previous.get(key,(0,0) if i else (times.user,times.system))
+                    user += max(0,times.user-old_user)
+                    kernel += max(0,times.system-old_system)
+                    previous[key] = times.user,times.system
                     private += resident(proc)
-                    rss += proc.memory_info().rss
+                    memory = proc.memory_info()
+                    rss += memory.rss
+                    if os.name == 'nt':
+                        private_bytes += memory.private
             except psutil.NoSuchProcess:
                 known.pop(key, None)
         if private <= 0:
             raise RuntimeError("Empty process tree")
-        samples.append([round(time.monotonic() - start, 3), round(cpu, 6), private, rss, len(known)])
+        samples.append([round(time.monotonic() - start, 3), round(user+kernel,6), private, rss, len(known), user, kernel, private_bytes])
     mem = sorted(row[2] for row in samples)
-    return dict(cpu_ms_s=cpu * 1000 / samples[-1][0],
+    return dict(cpu_ms_s=(user+kernel) * 1000 / samples[-1][0],
                 private_p95=mem[math.ceil(.95 * len(mem)) - 1], peak=max(mem),
                 rss_peak=max(row[3] for row in samples), samples=samples)
 
@@ -55,18 +60,20 @@ def measure(root, seconds):
 if __name__ == '__main__':
     p = argparse.ArgumentParser()
     p.add_argument('pid', type=int)
-    p.add_argument('platform', choices=['baseline', 'win-x64', 'win-x86', 'wsl22', 'wsl24', 'ubuntu18'])
+    p.add_argument('platform', choices=['baseline', 'win-x64', 'win-x86', 'ubuntu22', 'ubuntu24', 'ubuntu18'])
     p.add_argument('scenario', choices=['idle', 'mixed'])
     p.add_argument('revision')
     p.add_argument('output', type=Path)
     p.add_argument('--seconds', type=int, default=600)
     p.add_argument('--warmup', type=int, default=120)
     p.add_argument('--rounds', type=int, default=3)
+    p.add_argument('--desktop', action='store_true', help='operator confirms full visible desktop workload')
     args = p.parse_args()
     if args.output.exists():
         p.error('output already exists')
     proc = psutil.Process(args.pid)
-    report = dict(platform=args.platform, scenario=args.scenario, revision=args.revision,
+    digest = hashlib.sha256(Path(proc.exe()).read_bytes()).hexdigest()
+    report = dict(sha256=digest, desktop=args.desktop, platform=args.platform, scenario=args.scenario, revision=args.revision,
                   warmup=args.warmup, seconds=args.seconds, runs=[])
     for n in range(args.rounds):
         time.sleep(args.warmup)

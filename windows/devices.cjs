@@ -138,12 +138,12 @@ function controller({ powerSaveBlocker, notify, onVolumeChange, onOutputs, reado
         if (stopped) return
         const previousVolume = state.volume
         const keys = slot === 'av' ? ['volume', 'muted'] : ['wifi', 'bluetooth']
-        for (const key of keys) state[key] = data?.[key] ?? null
         if (slot === 'av' && pending.get(slot).has('volume') && cmd.startsWith('volume ')) {
           cmd = pending.get(slot).get('volume')
           pending.get(slot).delete('volume')
           continue
         }
+        for (const key of keys) state[key] = data?.[key] ?? null
         if (cmd !== readCmd && cmd !== 'rebind') {
           const [key, value] = cmd.split(' ')
           const actual = state[key === 'mute' ? 'muted' : key]

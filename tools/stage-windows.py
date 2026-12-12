@@ -31,6 +31,8 @@ replace("  app.setPath('userData', fs.mkdtempSync(path.join(app.getPath('temp'),
   app.setPath('sessionData', app.getPath('userData'))
   fs.writeFileSync(path.join(app.getPath('userData'),'pid'),String(process.pid))""")
 replace("    dialog.showErrorBox('Luma Dock', err.message)","    if (audit) log(err); else dialog.showErrorBox('Luma Dock', err.message)")
+replace("      sandbox: true,", """      sandbox: true,
+      offscreen: audit && process.argv.includes('--audit-render'),""")
 replace('  if (!normal) win.setAlwaysOnTop',"""  if (audit) {
     win.setAlwaysOnTop(false)
     win.setSkipTaskbar(true)

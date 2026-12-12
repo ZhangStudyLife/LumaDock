@@ -17,26 +17,26 @@ class ReleaseTests(unittest.TestCase):
             revision = release.source_id()
             with self.assertRaises(FileNotFoundError):
                 release.check("1.0.0")
-            report = dict(version="1.0.0", revision=revision, functional=True, smooth=True, rollback=True, intel_linux=True)
+            report = dict(version="1.0.0", revision=revision, functional=True, smooth=True, rollback=True, intel_linux=True, visual=True, hardware_writes=True, latency=True, gpu_accounted=True, stability=True)
             (release.ROOT / "acceptance.json").write_text(json.dumps(report))
             for platform in ("baseline", *release.TARGETS):
                 scale = 10 if platform == "baseline" else 1
-                samples = [[i, i*scale, scale*100, 2000, 1] for i in range(601)]
+                samples = [[i, i*scale*0.019, scale*49*1024**2, 600*1024**2, 1] for i in range(601)]
                 for scenario in ("mixed", "idle"):
-                    data = dict(revision=release.BASE if platform == "baseline" else revision, platform=platform,
+                    data = dict(desktop=True,sha256='a'*64,revision=release.BASE if platform == "baseline" else revision, platform=platform,
                                 scenario=scenario, warmup=120, seconds=600, runs=[dict(samples=samples)]*3)
                     path = release.ROOT / f"{platform}-{scenario}.json"
                     path.write_text(json.dumps(data))
             release.check("1.0.0")
             with self.assertRaises(ValueError):
                 release.check("1.0.1")
-            samples[-1][1] += 1
+            samples[-1][1] = 12
             path.write_text(json.dumps(data))
             with self.assertRaises(ValueError):
                 release.check("1.0.0")
-            samples[-1][1] -= 1
+            samples[-1][1] = 11.4
             for row in samples:
-                row[2] += 1
+                row[2] = 50 * 1024**2
             path.write_text(json.dumps(data))
             with self.assertRaises(ValueError):
                 release.check("1.0.0")
