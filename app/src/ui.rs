@@ -322,7 +322,11 @@ impl App {
                     }
                 }
                 for (k, v) in val.as_object().into_iter().flatten() {
-                    if k == "media" {
+                    if k == "hardware" {
+                        for (mode, result) in v.as_object().into_iter().flatten() {
+                            self.devices["hardware"][mode] = result.clone();
+                        }
+                    } else if k == "media" {
                         self.update_media(v.clone())
                     } else if k != "error" {
                         self.devices[k] = v.clone()
@@ -812,7 +816,9 @@ impl App {
             }
             return;
         }
-        self.anchor = (s.area.x + x) / s.scale;
+        if matches!(kind, Kind::Bar | Kind::Dock) {
+            self.anchor = (s.area.x + x) / s.scale;
+        }
         if let Some(src) = from.strip_prefix("bar:") {
             if (start - x).abs() > 5. && y >= 0. && y < s.area.h {
                 self.move_bar(src, cmd.strip_prefix("bar:"), x / s.area.w);

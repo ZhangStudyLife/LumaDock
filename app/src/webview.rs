@@ -166,6 +166,14 @@ impl Bridge {
         message: &str,
     ) -> Result<bool> {
         let req: Request = serde_json::from_str(message)?;
+        if audit::path().is_some()
+            && !matches!(
+                req.cmd.as_str(),
+                "ready" | "graphics" | "dock-started" | "refresh"
+            )
+        {
+            return Ok(false);
+        }
         let active = self.active.contains(&view.as_str());
         // Hidden WebView2 controllers can finish their first navigation before
         // the user clicks a button. Only allow their startup handshake.

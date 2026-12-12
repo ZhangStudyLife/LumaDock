@@ -1,5 +1,5 @@
 // The original UI has a reusable quick view and a separate settings document.
-// Keep the controllers alive but stop presenting hidden windows.
+// Only the currently requested document owns a controller.
 use super::*;
 use std::rc::Rc;
 struct Panel {
@@ -111,21 +111,6 @@ impl Panels {
         app: &App,
         engine: &edge::Engine,
     ) -> Result<()> {
-        let m = app.monitor();
-        if self.surfaces.is_empty() {
-            for (name, w, h) in [("quick", 396., 464.), ("settings", 640., 730.)] {
-                let width = (w * m.scale).min(m.rect.w);
-                let height = (h * m.scale).min(m.rect.h - 50. * m.scale);
-                let area = rect(
-                    m.rect.x + (m.rect.w - width) / 2.,
-                    m.rect.y + (m.rect.h - height) / 2.,
-                    width,
-                    height,
-                );
-                self.surfaces
-                    .insert(name, Panel::prepare(engine, name, area, m.scale)?);
-            }
-        }
         let desired = scene.map(|_| {
             if app.panel == "settings" {
                 "settings"
@@ -138,10 +123,15 @@ impl Panels {
                 panel.hide()?
             }
         }
+        self.surfaces.retain(|name, _| Some(*name) == desired);
         let (Some(name), Some(frame)) = (desired, scene) else {
             self.mode.clear();
             return Ok(());
         };
+        if !self.surfaces.contains_key(name) {
+            self.surfaces
+                .insert(name, Panel::prepare(engine, name, frame.area, frame.scale)?);
+        }
         let p = self.surfaces.get_mut(name).unwrap();
         // Navigation can finish after the user has already switched to another panel.
         // Only present the current selection after its first state has been consumed.
@@ -182,6 +172,10 @@ impl Panels {
             view.set_panel_visible(self.epoch)?;
             if !p.visible {
                 p.visible = true;
+                if audit::path().is_some() {
+                    ShowWindow(p.hwnd, SW_SHOWNOACTIVATE);
+                    return Ok(());
+                }
                 ShowWindow(
                     p.hwnd,
                     if IsIconic(p.hwnd) != 0 {

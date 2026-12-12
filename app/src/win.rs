@@ -507,6 +507,11 @@ unsafe fn create_surface(kind: Kind, name: &str, r: Rect, scale: f32) -> Result<
         } else {
             WS_EX_TOOLWINDOW | WS_EX_TOPMOST | if popup { 0 } else { WS_EX_NOACTIVATE }
         };
+    let ex = if audit::path().is_some() {
+        WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT
+    } else {
+        ex
+    };
     let style = if settings {
         WS_OVERLAPPEDWINDOW
     } else {
@@ -627,7 +632,9 @@ impl Host {
                 return Err(std::io::Error::last_os_error().into());
             }
             ROOT.store(main as usize, Ordering::Relaxed);
-            Shell_NotifyIconW(NIM_ADD, &data(main));
+            if audit::path().is_none() {
+                Shell_NotifyIconW(NIM_ADD, &data(main));
+            }
             let mut hooks = vec![];
             for (from, to) in [
                 (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND),
@@ -824,7 +831,11 @@ impl Host {
         app: &App,
     ) -> Result<()> {
         unsafe {
-            let short = app.cfg.text("folderShortcut");
+            let short = if audit::path().is_some() {
+                "off"
+            } else {
+                app.cfg.text("folderShortcut")
+            };
             if self.shortcut != short {
                 UnregisterHotKey(self.main, 1);
                 if short != "off" {
@@ -837,7 +848,9 @@ impl Host {
                 }
                 self.shortcut = short.into();
             }
-            self.appbar(app.cfg.on("top").then(|| app.monitor()));
+            if audit::path().is_none() {
+                self.appbar(app.cfg.on("top").then(|| app.monitor()));
+            }
             #[cfg(feature = "native-gpu")]
             {
                 if !frames.iter().any(|s| s.thumb.is_some()) {

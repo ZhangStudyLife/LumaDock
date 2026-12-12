@@ -8,8 +8,14 @@ module.exports = async function run({ app, dock, topbar, hardware, devices, show
   const phase = name => fs.writeFileSync(path.join(out,'phase'),name)
   const frames = []
   async function capture(name, win) {
-    const picture = await win.webContents.capturePage(undefined,{stayHidden:true,stayAwake:true})
-    if (picture.isEmpty()) throw Error('Empty surface '+name)
+    let picture
+    try {
+      picture = win.auditFrame || await win.webContents.capturePage(undefined,{stayHidden:true,stayAwake:true})
+      if (picture.isEmpty()) throw Error('Empty surface '+name)
+    } catch (error) {
+      frames.push({name,visible:win.isVisible(),bounds:win.getBounds(),error:String(error)})
+      return
+    }
     fs.writeFileSync(path.join(out,name+'.png'),picture.toPNG())
     frames.push({name,visible:win.isVisible(),bounds:win.getBounds(),pixels:picture.getSize()})
   }

@@ -12,6 +12,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
+mod audit;
 #[cfg(all(windows, feature = "native-gpu"))]
 mod bench;
 mod config;
@@ -98,6 +99,9 @@ impl Sender {
     }
 }
 fn data_path() -> PathBuf {
+    if let Some(dir) = audit::path() {
+        return dir.to_owned();
+    }
     #[cfg(windows)]
     {
         PathBuf::from(std::env::var_os("APPDATA").expect("APPDATA")).join("Luma Dock")
@@ -124,6 +128,9 @@ fn run() -> Result<()> {
     #[cfg(all(windows, feature = "native-gpu"))]
     if args.get(1).is_some_and(|v| v == "--bench") {
         return bench::run();
+    }
+    if cfg!(windows) && !NATIVE && args.get(1).is_some_and(|v| v == "--audit-readonly") {
+        audit::start()?;
     }
     let dir = data_path();
     fs::create_dir_all(&dir)?;
@@ -163,6 +170,8 @@ fn run() -> Result<()> {
         app.notification = Some("更新未完成，已恢复到上一版".into());
     }
 
+    let began = Instant::now();
+    let mut phase = "";
     let mut first = true;
     loop {
         while let Ok(e) = rx.try_recv() {
@@ -184,17 +193,29 @@ fn run() -> Result<()> {
             }
         }
         let now = Instant::now();
+        audit::run(&mut app, began.elapsed().as_secs(), &mut phase)?;
         app.tick(now);
         if app.exit {
             break;
         }
         if app.dirty {
             app.dirty = false;
-            let frames = if NATIVE {
+            let mut frames = if NATIVE {
                 app.frames()
             } else {
                 app.web_frames()
             };
+            if audit::path().is_some() {
+                let outside = app
+                    .monitors
+                    .iter()
+                    .map(|m| m.rect.x + m.rect.w)
+                    .fold(0f32, f32::max)
+                    + 128.;
+                for frame in &mut frames {
+                    frame.area.x = outside;
+                }
+            }
             host.present(&frames, &mut surfaces, &app)?;
             if NATIVE {
                 if first && args.get(1).is_some_and(|v| v == "--updated") {
@@ -210,7 +231,12 @@ fn run() -> Result<()> {
         if let Some(msg) = app.notification.take() {
             host.notify(&msg);
         }
-        match host.wait(app.delay())? {
+        let wait = if audit::path().is_some() {
+            app.delay().min(Duration::from_millis(250))
+        } else {
+            app.delay()
+        };
+        match host.wait(wait)? {
             Input::Wake => {}
             Input::Stop => break,
             Input::Displays => {

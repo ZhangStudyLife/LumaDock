@@ -12,6 +12,21 @@ env:
   LUMA_VERSION: ${{ inputs.version || '1.0.0' }}
   CARGO_TERM_COLOR: never
 jobs:
+  d3d:
+    if: github.ref == 'refs/heads/refactor/alpha6'
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - shell: cmd
+        run: |
+          call "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat"
+          cl /nologo /utf-8 /EHsc /std:c++17 /O2 /Fe:LumaDock.exe tools\d3d-probe.cpp d3d11.lib dcomp.lib dwrite.lib dxgi.lib d3dcompiler.lib
+          if errorlevel 1 exit /b 1
+          7z a d3d.zip LumaDock.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: d3d
+          path: d3d.zip
   fidelity:
     runs-on: windows-2022
     steps:

@@ -251,38 +251,6 @@ fn audio(cmd: &str, out: &mut Value) -> Result<()> {
             out["activeOutput"] = json!(raw.to_string()?);
             CoTaskMemFree(Some(raw.as_ptr().cast()));
         }
-        if cmd == "volume" {
-            let mut playing = Vec::new();
-            let list = enumerator.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)?;
-            let mut entries = vec![];
-            for i in 0..list.GetCount()? {
-                let device = list.Item(i)?;
-                let id = device.GetId()?;
-                let id_s = id.to_string()?;
-                CoTaskMemFree(Some(id.as_ptr().cast()));
-                let store = device.OpenPropertyStore(windows::Win32::System::Com::STGM_READ)?;
-                let name = store.GetValue(&windows::Win32::Foundation::PROPERTYKEY {
-                    fmtid: windows::core::GUID::from_u128(0xa45c254e_df1c_4efd_8020_67d146a850e0),
-                    pid: 14,
-                })?;
-                let label =
-                    windows::Win32::System::Com::StructuredStorage::PropVariantToStringAlloc(
-                        &name,
-                    )?;
-                if let Ok(meter) = device
-                    .Activate::<windows::Win32::Media::Audio::Endpoints::IAudioMeterInformation>(
-                    CLSCTX_ALL, None,
-                ) {
-                    if meter.GetPeakValue().unwrap_or(0.) > 0.0001 {
-                        playing.push(id_s.clone());
-                    }
-                }
-                entries.push(json!([label.to_string()?, format!("device:output:{id_s}")]));
-                CoTaskMemFree(Some(label.as_ptr().cast()));
-            }
-            out["playingOutputs"] = json!(playing);
-            out["volumeList"] = json!(entries)
-        }
     }
     Ok(())
 }
@@ -376,12 +344,15 @@ impl IAudioEndpointVolumeCallback_Impl for SoundEvents_Impl {
 struct Endpoints(mpsc::SyncSender<()>);
 impl IMMNotificationClient_Impl for Endpoints_Impl {
     fn OnDeviceStateChanged(&self, _: &PCWSTR, _: DEVICE_STATE) -> windows::core::Result<()> {
+        let _ = self.0.try_send(());
         Ok(())
     }
     fn OnDeviceAdded(&self, _: &PCWSTR) -> windows::core::Result<()> {
+        let _ = self.0.try_send(());
         Ok(())
     }
     fn OnDeviceRemoved(&self, _: &PCWSTR) -> windows::core::Result<()> {
+        let _ = self.0.try_send(());
         Ok(())
     }
     fn OnPropertyValueChanged(
@@ -537,17 +508,27 @@ pub fn device(cmd: &str) -> Result<Value> {
         "wifi" => wifi(None, &mut v)?,
         "connect" => wifi(Some(arg), &mut v)?,
         "output" => {
-            switch_output(arg)?;
-            audio("volume", &mut v)?;
+            v["hardware"]["volume"] =
+                backlight::query("volume", json!({"action":"select","id":arg}))?;
+            let _ = audio("volume", &mut v);
         }
         "power" => {
             mode(arg)?;
             power::plans("battery", "", &mut v)?;
         }
+        "volume" if arg.is_empty() => {
+            v["hardware"]["volume"] = backlight::query("volume", json!({"action":"list"}))?;
+            if let Err(e) = audio(cmd, &mut v) {
+                v["volume"] = Value::Null;
+                v["hardware"]["volume"]["error"] = json!(e.to_string());
+            }
+        }
         "mute" | "volume" => audio(cmd, &mut v)?,
         "set" if arg.starts_with("volume:") => audio(cmd, &mut v)?,
         "brightness" | "display" => brightness(cmd, &mut v)?,
-        "set" if arg.starts_with("brightness:") => brightness(cmd, &mut v)?,
+        "set" if arg.starts_with("brightness:") || arg.starts_with("display:") => {
+            brightness(cmd, &mut v)?
+        }
         "set" | "media" | "previous" | "next" | "play" | "forward" | "rewind" => {
             v["media"] = media(cmd)?
         }
@@ -661,33 +642,6 @@ fn wifi(request: Option<&str>, out: &mut Value) -> Result<()> {
     Ok(())
 }
 // Same policy interface and method order used by the original Audio.cs.
-fn switch_output(id: &str) -> Result<()> {
-    use windows::core::{IUnknown, Interface, GUID};
-    #[repr(C)]
-    struct PolicyVtable {
-        base: windows::core::IUnknown_Vtbl,
-        unused: [usize; 10],
-        set_default: unsafe extern "system" fn(
-            *mut std::ffi::c_void,
-            *const u16,
-            i32,
-        ) -> windows::core::HRESULT,
-    }
-    let cls = GUID::from_u128(0x870af99c_171d_4f9e_af0d_e63df40c2bc9);
-    let iid = GUID::from_u128(0xf8679f50_850a_41cf_9c72_430f290290c8);
-    unsafe {
-        let policy: IUnknown = CoCreateInstance(&cls, None, CLSCTX_ALL)?;
-        let mut pointer = null_mut();
-        policy.query(&iid, &mut pointer).ok()?;
-        let vtable = &**(pointer as *const *const PolicyVtable);
-        let _guard = IUnknown::from_raw(pointer);
-        let endpoint = wide(id);
-        for role in 0..3 {
-            (vtable.set_default)(pointer, endpoint.as_ptr(), role).ok()?;
-        }
-    }
-    Ok(())
-}
 fn mode(key: &str) -> Result<()> {
     use windows::core::GUID;
     use windows_sys::Win32::System::LibraryLoader::*;

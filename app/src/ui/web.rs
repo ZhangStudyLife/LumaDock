@@ -412,7 +412,11 @@ impl App {
                             "error",
                         ],
                     );
-                    devices["brightnessWritable"] = json!(devices["brightness"].is_number());
+                    devices["brightnessWritable"] = self
+                        .devices
+                        .get("brightnessWritable")
+                        .cloned()
+                        .unwrap_or_else(|| json!(devices["brightness"].is_number()));
                     state["devices"] = devices;
                     if self.devices["hotspot"].is_object() {
                         state["hotspot"] = self.devices["hotspot"].clone();
@@ -621,7 +625,12 @@ impl App {
                     .ok_or("无效亮度")?
                     .round()
                     .clamp(0., 100.) as i64;
-                if id == "primary" {
+                if item["writable"] == false {
+                    return Err("设备不可调节".into());
+                }
+                if cfg!(windows) {
+                    format!("set:display:{id}:{value}")
+                } else if id == "primary" {
                     format!("set:brightness:{value}")
                 } else if let Some(external) = id.strip_prefix("ddc-") {
                     format!("screen-value:{external}:{value}")

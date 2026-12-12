@@ -36,6 +36,9 @@ replace('  if (!normal) win.setAlwaysOnTop',"""  if (audit) {
     win.setSkipTaskbar(true)
     win.setFocusable(false)
     win.setIgnoreMouseEvents(true)
+    if (win.webContents.isOffscreen()) {
+      win.webContents.on('paint',(_,dirty,image)=>{win.auditFrame=image})
+    }
     const bounds = win.setBounds.bind(win)
     win.setBounds = r => bounds({...r,x:Math.max(...screen.getAllDisplays().map(d=>d.bounds.x+d.bounds.width))+64,y:0})
     win.setBounds(win.getBounds())
