@@ -102,6 +102,9 @@ fn fetch(dest: &Path, v: &Release, tx: &Sender, cancel: &AtomicBool) -> Result<(
         v.version,
         filename(&v.version)
     );
+    if cancel.load(Ordering::Relaxed) {
+        return Err("下载已取消".into());
+    }
     let mut reply = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(1200)))
         .build()
@@ -182,7 +185,12 @@ pub fn prepare(v: &Release, tx: &Sender, cancel: &AtomicBool) -> Result<PathBuf>
     #[cfg(windows)]
     let base = exe.parent().unwrap().to_path_buf();
     #[cfg(not(windows))]
-    let base = data_path();
+    let base = {
+        if exe != Path::new("/usr/bin/lumadock") {
+            return Err("仅支持 deb 安装的应用内升级".into());
+        }
+        data_path()
+    };
     let work = tempfile::Builder::new()
         .prefix(".luma-update-")
         .tempdir_in(base)?;
@@ -311,6 +319,10 @@ pub fn apply(args: &[OsString]) -> Result<()> {
             std::thread::sleep(Duration::from_millis(100))
         }
     }
+    #[cfg(not(windows))]
+    if Path::new(&format!("/proc/{pid}")).exists() {
+        return Err("旧程序未退出".into());
+    }
     #[cfg(windows)]
     {
         if Path::new(target).parent() != work.parent() {
@@ -378,5 +390,65 @@ mod tests {
         assert!(verify(f.path(), &info(&r).unwrap()).is_err());
         r["assets"][0]["name"] = json!("other.zip");
         assert!(info(&r).is_err())
+    }
+    #[test]
+    fn cancel_before_download() {
+        let (tx, _) = mpsc::channel();
+        let sender = Sender {
+            tx,
+            wake: Arc::new(|| {}),
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("cancelled");
+        let next = Release {
+            version: "2.0.0".into(),
+            size: 5,
+            digest: "0".repeat(64),
+        };
+        let message = fetch(&dest, &next, &sender, &AtomicBool::new(true))
+            .unwrap_err()
+            .to_string();
+        assert_eq!(message, "下载已取消");
+        assert!(!dest.exists())
+    }
+    #[test]
+    fn startup_confirmation_is_bound_to_work_directory() {
+        let parent = tempfile::tempdir().unwrap();
+        assert!(confirm(&parent.path().join("started")).is_err());
+        let work = tempfile::Builder::new()
+            .prefix(".luma-update-")
+            .tempdir_in(parent.path())
+            .unwrap();
+        let flag = work.path().join("started");
+        confirm(&flag).unwrap();
+        assert_eq!(fs::read_to_string(&flag).unwrap(), VERSION);
+        assert!(confirm(&flag).is_err());
+    }
+    #[cfg(windows)]
+    #[test]
+    fn windows_package_identity() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("test.zip");
+        let mut zip = zip::ZipWriter::new(fs::File::create(&file).unwrap());
+        let options = zip::write::SimpleFileOptions::default();
+        zip.start_file("manifest.json", options).unwrap();
+        let arch = if cfg!(target_pointer_width = "32") {
+            "win-x86"
+        } else {
+            "win-x64"
+        };
+        write!(
+            zip,
+            "{}",
+            json!({"version":VERSION,"arch":arch,"name":"lumadock"})
+        )
+        .unwrap();
+        zip.start_file("LumaDock.exe", options).unwrap();
+        let mut program = fs::File::open(std::env::current_exe().unwrap()).unwrap();
+        std::io::copy(&mut program, &mut zip).unwrap();
+        zip.finish().unwrap();
+        assert!(windows_exe(&file, dir.path(), "0.0.0").is_err());
+        windows_exe(&file, dir.path(), VERSION).unwrap();
+        assert!(dir.path().join("new.exe").exists());
     }
 }

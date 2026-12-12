@@ -492,18 +492,21 @@ impl Host {
                     pangocairo::functions::show_layout(&ctx, &layout);
                 }
                 Op::Image(r, name, c) => {
-                    let n = r.w.round() as i32;
+                    let n = Icons::size(name, r.w) as i32;
                     let p = if name == "cover" {
                         s.artwork.as_deref().map(Vec::as_slice)
                     } else {
                         self.icons.pixels(name, n as u32, *c)
                     };
                     if let Some(p) = p {
-                        let n = if name == "cover" { 64 } else { n };
                         let img =
                             ImageSurface::create_for_data(p.to_vec(), Format::ARgb32, n, n, n * 4)?;
-                        ctx.set_source_surface(&img, r.x.round() as f64, r.y.round() as f64)?;
+                        ctx.save()?;
+                        ctx.translate(r.x as f64, r.y as f64);
+                        ctx.scale(r.w as f64 / n as f64, r.h as f64 / n as f64);
+                        ctx.set_source_surface(&img, 0., 0.)?;
                         ctx.paint()?;
+                        ctx.restore()?;
                     }
                 }
             }

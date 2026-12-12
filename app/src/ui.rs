@@ -242,7 +242,11 @@ impl App {
             Event::Devices(val) => {
                 self.busy = false;
                 if let Some(s) = val["error"].as_str() {
-                    self.status = s.to_string()
+                    if self.panel.is_empty() {
+                        self.notification = Some(s.to_string())
+                    } else {
+                        self.status = s.to_string()
+                    }
                 }
                 for (k, v) in val.as_object().into_iter().flatten() {
                     if k == "media" {
@@ -263,7 +267,8 @@ impl App {
             }
             Event::Notice(s) => self.status = s,
             Event::Weather(v) => {
-                if v["date"] == self.date.to_string() && v["city"] == self.cfg.prefs["weatherCity"]
+                if (self.panel == "week" || v["date"] == self.date.to_string())
+                    && v["city"] == self.cfg.prefs["weatherCity"]
                 {
                     self.weather = v
                 }
@@ -436,6 +441,8 @@ impl App {
     }
     fn show(&mut self, key: &str) {
         let same = self.panel == key;
+        let returning =
+            matches!(self.panel.as_str(), "week" | "city" | "jump") && key == "calendar";
         self.dismiss();
         if same {
             return;
@@ -446,8 +453,17 @@ impl App {
                 .sender
                 .work(|| Ok(Event::Catalog(platform::catalog()?))),
             "calendar" => {
-                self.date = Local::now().date_naive();
+                if !returning {
+                    self.date = Local::now().date_naive();
+                }
                 self.fetch()
+            }
+            "week" => {
+                let day = Local::now().date_naive();
+                let city = self.cfg.prefs["weatherCity"].clone();
+                if city.is_object() {
+                    self.sender.work(move || service::forecast(city, day))
+                }
             }
             "volume" | "brightness" | "wifi" | "bluetooth" | "controls" | "battery" | "media" => {
                 self.device(key);
@@ -488,6 +504,9 @@ impl App {
     }
     pub fn key(&mut self, key: &str) {
         match key {
+            "Escape" if matches!(self.panel.as_str(), "week" | "city" | "jump") => {
+                self.show("calendar")
+            }
             "Escape" => self.dismiss(),
             "Left" | "Right" => {
                 let delta = if key == "Left" { -1 } else { 1 };
@@ -715,7 +734,7 @@ impl App {
                 let Some((pin, w)) = self.items.get(i) else {
                     return;
                 };
-                if self.cfg.on("clickMotion") {
+                if self.cfg.on("clickMotion") && self.cfg.on("motion") {
                     self.clicked = Some((i, Instant::now()))
                 }
                 if i + 1 == self.items.len() {

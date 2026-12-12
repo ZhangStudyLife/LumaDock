@@ -108,37 +108,100 @@ pub struct Icons {
     vectors: HashMap<String, String>,
 }
 impl Icons {
+    pub fn size(key: &str, width: f32) -> u32 {
+        // Keep a single texture across adjacent animation frames.
+        if key == "cover" {
+            return 64;
+        }
+        if key.starts_with("file:") || key.starts_with("brand:") {
+            return match width as u32 {
+                0..=64 => 64,
+                65..=128 => 128,
+                _ => 256,
+            };
+        }
+        (width.round() as u32).clamp(1, 256)
+    }
+    fn vector(&self, key: &str, size: u32, color: u32) -> Option<Vec<u8>> {
+        let name = key.split_once(':').map_or(key, |(_, v)| v);
+        let file = Path::new(name)
+            .file_stem()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_lowercase()
+            .replace([' ', '-', '_'], "");
+        let alias = self
+            .vectors
+            .get(&format!("alias/{file}"))
+            .map(|n| format!("brand/{n}"));
+        let glyph = self
+            .vectors
+            .get(alias.as_deref().unwrap_or(key))
+            .or_else(|| self.vectors.get("original/Monitor"))?;
+        let view = if key.starts_with("solid/") || key.starts_with("duotone/") {
+            256.
+        } else {
+            24.
+        };
+        let svg = format!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="{view}" height="{view}" viewBox="0 0 {view} {view}" color="#{:06x}">{glyph}</svg>"##,
+            color & 0xffffff
+        );
+        let tree = resvg::usvg::Tree::from_str(&svg, &Default::default()).ok()?;
+        let mut img = resvg::tiny_skia::Pixmap::new(size, size)?;
+        let scale = size as f32 / view;
+        resvg::render(
+            &tree,
+            resvg::tiny_skia::Transform::from_scale(scale, scale),
+            &mut img.as_mut(),
+        );
+        let mut bgra = img.take();
+        for px in bgra.chunks_exact_mut(4) {
+            px.swap(0, 2)
+        }
+        Some(bgra)
+    }
     pub fn pixels(&mut self, key: &str, size: u32, color: u32) -> Option<&[u8]> {
         let id = (key.to_owned(), size, color);
         if !self.map.contains_key(&id) {
-            if self.map.len() >= 96 {
+            if self.vectors.is_empty() {
+                self.vectors = serde_json::from_str(include_str!("../icons.json")).ok()?;
+            }
+            let data = key
+                .strip_prefix("file:")
+                .and_then(|path| platform::icon(path, size))
+                .or_else(|| self.vector(key, size, color))?;
+            if self.map.len() >= 96
+                || self.map.values().map(Vec::len).sum::<usize>() + data.len() > 6 * 1024 * 1024
+            {
                 self.map.clear()
             }
-            if self.vectors.is_empty() {
-                self.vectors = serde_json::from_str(include_str!("../icons.json")).ok()?
-            }
-            let data = if let Some(path) = key.strip_prefix("file:") {
-                platform::icon(path, size)
-            } else {
-                None
-            };
-            let data=data.or_else(||{
-  let name=key.split_once(':').map_or(key,|(_,v)|v);
-  let file=Path::new(name).file_stem().unwrap_or_default().to_string_lossy().to_lowercase().replace([' ','-','_'],"");
-  let alias=self.vectors.get(&format!("alias/{file}")).map(|n|format!("brand/{n}"));
-  let glyph=self.vectors.get(alias.as_deref().unwrap_or(key)).or_else(||self.vectors.get("original/Monitor"))?;
-  let view=if key.starts_with("solid/") || key.starts_with("duotone/"){256.}else{24.};
-  let svg=format!(r##"<svg xmlns="http://www.w3.org/2000/svg" width="{view}" height="{view}" viewBox="0 0 {view} {view}" color="#{:06x}">{glyph}</svg>"##, color & 0xffffff);
-  let tree=resvg::usvg::Tree::from_str(&svg,&Default::default()).ok()?;
-  let mut img=resvg::tiny_skia::Pixmap::new(size,size)?;
-  let s=size as f32/view;
-  resvg::render(&tree,resvg::tiny_skia::Transform::from_scale(s,s),&mut img.as_mut());
-  let mut bgra=img.take();
-  for px in bgra.chunks_exact_mut(4){px.swap(0,2)}
-  Some(bgra)
-  })?;
             self.map.insert(id.clone(), data);
         }
         self.map.get(&id).map(Vec::as_slice)
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn rasterizes_all_packs() {
+        let mut icons = Icons::default();
+        for key in [
+            "original/Volume2",
+            "tabler/Sun",
+            "solid/Bluetooth",
+            "duotone/Wifi",
+            "fluent/Battery",
+            "brand:firefox.exe",
+        ] {
+            let data = icons.pixels(key, 32, WHITE).unwrap();
+            assert_eq!(data.len(), 4096);
+            assert!(data.iter().any(|v| *v != 0), "{key}");
+        }
+        assert_eq!(
+            Icons::size("file:example.exe", 68.),
+            Icons::size("file:example.exe", 98.)
+        );
     }
 }

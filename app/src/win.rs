@@ -474,14 +474,13 @@ impl Painter {
                     }
                 }
                 Op::Image(r, k, c) => {
-                    let size = r.w.round() as u32;
+                    let size = Icons::size(k, r.w);
                     let image = if k == "cover" {
                         s.artwork.as_deref().map(Vec::as_slice)
                     } else {
                         self.icons.pixels(k, size, *c)
                     };
                     if let Some(data) = image {
-                        let size = if k == "cover" { 64 } else { size };
                         let props = D2D1_BITMAP_PROPERTIES {
                             pixelFormat: t.GetPixelFormat(),
                             dpiX: 96.,
