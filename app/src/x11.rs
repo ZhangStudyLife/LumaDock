@@ -568,7 +568,7 @@ impl Host {
         Ok(())
     }
     fn page(scene: &Scene, app: &App) -> Option<&'static str> {
-        if !scene.ops.is_empty() {
+        if NATIVE || !scene.ops.is_empty() {
             return None;
         }
         match scene.kind {
@@ -583,6 +583,7 @@ impl Host {
         }
     }
 
+    #[cfg(not(feature = "native-gpu"))]
     fn create_view(&mut self, scene: &Scene, name: &'static str) -> Result<u32> {
         if self.pump.is_none() {
             self.pump = Some(webkit::Pump::new(
@@ -608,6 +609,9 @@ impl Host {
     }
 
     pub fn web_send(&self, view: &str, json: &str) {
+        if NATIVE {
+            return;
+        }
         if let Some(page) = self.views.values().find(|v| v.name == view) {
             page.send(json);
         }
@@ -831,7 +835,12 @@ impl Host {
             let w = if !fresh {
                 self.windows[&s.kind]
             } else if let Some(name) = Self::page(s, app) {
-                self.create_view(s, name)?
+                #[cfg(not(feature = "native-gpu"))]
+                {
+                    self.create_view(s, name)?
+                }
+                #[cfg(feature = "native-gpu")]
+                unreachable!("native surface {name}")
             } else {
                 self.create(s)?
             };

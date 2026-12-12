@@ -63,7 +63,7 @@ extern "C" {
     fn gdk_display_sync(display: Ptr);
 }
 
-#[link(name = "webkit2gtk-4.1")]
+#[cfg_attr(not(feature = "native-gpu"), link(name = "webkit2gtk-4.1"))]
 extern "C" {
     fn webkit_web_context_get_default() -> Ptr;
     fn webkit_web_context_get_security_manager(context: Ptr) -> Ptr;
@@ -101,7 +101,7 @@ extern "C" {
     fn webkit_policy_decision_ignore(decision: Ptr);
 }
 
-#[link(name = "javascriptcoregtk-4.1")]
+#[cfg_attr(not(feature = "native-gpu"), link(name = "javascriptcoregtk-4.1"))]
 extern "C" {
     fn jsc_value_to_string(value: Ptr) -> *mut c_char;
 }

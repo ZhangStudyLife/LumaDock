@@ -63,6 +63,7 @@ for ($n=1; $n -le $Rounds; $n++) {
     if (Test-Path -LiteralPath $file) {Get-Content -LiteralPath $file -Raw}
   }
   if(Test-Path -LiteralPath "$env:APPDATA\Luma Dock\errors.log"){Get-Content -LiteralPath "$env:APPDATA\Luma Dock\errors.log" -Tail 3}
+  $records|Where-Object round -eq $n |ConvertTo-Json -Compress|Set-Content -LiteralPath (Join-Path $trial.FullName 'counters.json')
   if($p.ExitCode -ne 0){break}
 }
 $stats=foreach ($group in ($records|Group-Object round,phase)){
@@ -74,4 +75,3 @@ $stats=foreach ($group in ($records|Group-Object round,phase)){
 }
 $stats|ConvertTo-Json -Compress
 $records|ConvertTo-Json -Compress|Set-Content -LiteralPath (Join-Path $run.FullName 'samples.json')
-
