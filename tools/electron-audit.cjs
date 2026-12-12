@@ -7,7 +7,13 @@ module.exports = async function run({ app, dock, topbar, hardware, devices, show
   const save = (file,data) => fs.writeFileSync(path.join(out,file),JSON.stringify(data))
   const phase = name => fs.writeFileSync(path.join(out,'phase'),name)
   const frames = []
+  const soak = process.argv.includes('--audit-soak')
+  const render = process.argv.includes('--audit-render')
   async function capture(name, win) {
+    if (!render) {
+      frames.push({name,visible:win.isVisible(),bounds:win.getBounds(),loadMs:win.auditLoad})
+      return
+    }
     let picture
     if (win.webContents.isOffscreen()) {
       win.webContents.invalidate()
@@ -23,7 +29,7 @@ module.exports = async function run({ app, dock, topbar, hardware, devices, show
     fs.writeFileSync(path.join(out,name+'.png'),picture.toPNG())
     frames.push({name,visible:win.isVisible(),bounds:win.getBounds(),pixels:picture.getSize()})
   }
-  const deadline=setTimeout(()=>app.quit(),105000)
+  const deadline=setTimeout(()=>app.quit(),soak ? 780000 : 105000)
   try {
     phase('warm')
     await wait(5500)
@@ -32,15 +38,31 @@ module.exports = async function run({ app, dock, topbar, hardware, devices, show
     save('gpu.json',{features:app.getGPUFeatureStatus(),versions:process.versions})
     phase('idle')
     await wait(16000)
-    for(const mode of ['brightness','volume','controls','settings']){
-      phase(mode)
+    const sequence=['brightness','volume','controls','settings']
+    for(let i=0;i<(soak?80:4);i++){
+      const mode=sequence[i%4]
+      phase(soak?'cycles':mode)
       if(mode==='settings') preferences()
       else showQuick({mode,x:250})
       await wait(6500)
       const win=mode==='settings'?getSettings():getQuick()
       await capture(mode,win)
-      if(mode==='volume'||mode==='brightness') {
+      if(!soak && (mode==='volume'||mode==='brightness')) {
         save(mode+'.json',{...hardware.state[mode],volume:devices.state.volume,muted:devices.state.muted})
+      }
+      if (mode==='brightness' && win.webContents.isOffscreen()) {
+        // Isolated renderer data only. Do not dispatch a hardware command.
+        const item={id:'fixture',name:'Test panel',internal:true,primary:true,writable:true,method:'WMI'}
+        for (const value of [0,50,100]) {
+          const publish=()=>win.webContents.send('state',{
+            quickOpen:true,quickMode:'brightness',devices:{},prefs:{devicePack:'original'},
+            hardware:{brightness:{items:[{...item,value}]}},
+          })
+          publish()
+          await wait(650)
+          publish()
+          await capture('fixture-'+value,win)
+        }
       }
       if(mode==='settings') win.close()
       else closeQuick()

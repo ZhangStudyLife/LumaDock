@@ -33,7 +33,7 @@ def aggregate(rows):
     return totals
 
 def summary(rows):
-    for phase in ['startup','idle','brightness','volume','controls','settings','panels','recovery','motion','all']:
+    for phase in ['startup','idle','brightness','volume','controls','settings','panels','recovery','motion','cycles','all']:
         selected=[s for s in rows if phase==s['phase'] or phase=='all' or
                   (phase=='panels' and s['phase'] in ('volume','brightness','controls','settings')) or
                   (phase=='startup' and s['phase']=='warm')]

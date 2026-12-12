@@ -334,6 +334,7 @@ impl App {
                     self.dirty = true;
                 }
 
+                audit::graphics_ready(view)?;
                 let enabled = arg["webgl2"] == true;
                 if !enabled {
                     self.notification = Some(

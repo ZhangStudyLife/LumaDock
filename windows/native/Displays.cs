@@ -330,7 +330,7 @@ internal static class Displays
                 if (!p.writable) p.reason = p.uncertain ? "没有稳定的设备路径，已禁用写入。" :
                     p.@internal ? "内屏未提供可用的 WMI 亮度读写接口。" :
                     !p.handle.HasValue ? "无法唯一匹配物理显示器，已禁用写入。" :
-                    "设备没有响应 DDC/CI 亮度查询，请检查显示器菜单或连接方式。";
+                    "设备未响应 DDC/CI，请检查连接或菜单设置。";
             }
             string error = null;
             if (request != null && (request.action == "set" || request.action == "adjust")) {

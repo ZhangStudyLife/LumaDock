@@ -307,9 +307,6 @@ impl View {
                         .MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
                 }
             }
-            WM_LBUTTONUP | WM_RBUTTONUP | WM_MBUTTONUP => {
-                ReleaseCapture();
-            }
             _ => {}
         }
         let _ = self.composition.SendMouseInput(
@@ -318,6 +315,9 @@ impl View {
             data,
             Point { x: pt.x, y: pt.y },
         );
+        if matches!(msg, WM_LBUTTONUP | WM_RBUTTONUP | WM_MBUTTONUP) && GetCapture() == self.hwnd {
+            ReleaseCapture();
+        }
     }
 }
 pub(super) unsafe fn route(hwnd: HWND, kind: Kind, m: u32, p: WPARAM, l: LPARAM) -> Option<isize> {

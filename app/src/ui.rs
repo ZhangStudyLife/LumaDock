@@ -204,12 +204,25 @@ impl App {
         self.rebuild()
     }
     pub fn refresh(&mut self) {
-        self.device("status")
+        match self.panel.as_str() {
+            "volume" => self.device("volume"),
+            "brightness" => self.device("brightness"),
+            _ => self.device("status"),
+        }
     }
     fn device(&mut self, key: &str) {
         if self.busy {
             if key == "status" {
                 return;
+            }
+            if let Some((target, _)) = key.strip_prefix("set:").and_then(|v| v.rsplit_once(':')) {
+                if target.starts_with("display:") {
+                    self.pending.retain(|old| {
+                        old.strip_prefix("set:")
+                            .and_then(|v| v.rsplit_once(':'))
+                            .is_none_or(|(prior, _)| prior != target)
+                    });
+                }
             }
             if let Some(last) = self.pending.back_mut() {
                 if key.starts_with("set:")
@@ -324,7 +337,26 @@ impl App {
                 for (k, v) in val.as_object().into_iter().flatten() {
                     if k == "hardware" {
                         for (mode, result) in v.as_object().into_iter().flatten() {
-                            self.devices["hardware"][mode] = result.clone();
+                            let mut data = result.clone();
+                            if mode == "brightness" {
+                                if let Some(items) = data["items"].as_array_mut() {
+                                    for item in items {
+                                        let Some(id) = item["id"].as_str() else {
+                                            continue;
+                                        };
+                                        let prefix = format!("set:display:{id}:");
+                                        if let Some(next) = self
+                                            .pending
+                                            .iter()
+                                            .rev()
+                                            .find_map(|key| key.strip_prefix(&prefix))
+                                        {
+                                            item["requested"] = json!(next.parse::<u8>().ok());
+                                        }
+                                    }
+                                }
+                            }
+                            self.devices["hardware"][mode] = data;
                         }
                     } else if k == "media" {
                         self.update_media(v.clone())
@@ -657,6 +689,12 @@ impl App {
         self.dirty = true
     }
     pub fn pointer(&mut self, kind: Kind, s: &Scene, x: f32, y: f32, b: i32) {
+        if b == -3 {
+            self.drag = None;
+            self.seek = None;
+            self.dirty = true;
+            return;
+        }
         let hit = s.hits.iter().rev().find(|(r, _)| r.contains(x, y));
         let cmd = hit.map_or("", |h| h.1.as_str());
         #[cfg(feature = "native-gpu")]

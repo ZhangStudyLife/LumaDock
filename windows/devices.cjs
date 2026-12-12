@@ -156,6 +156,10 @@ function controller({ powerSaveBlocker, notify, onVolumeChange, onOutputs, reado
             onVolumeChange?.(actual)
           }
         }
+        if (slot === 'av') {
+          if (cmd === 'get' || cmd === 'rebind') state.audioError = data?.error || (data?.volume == null ? '无法读取系统音量。' : null)
+          else state.audioError = state.error
+        }
         emit()
         const next = pending.get(slot).entries().next().value
         cmd = next?.[1]

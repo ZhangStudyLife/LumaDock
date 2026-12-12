@@ -21,9 +21,6 @@ const weather = weatherService.create()
 
 const smoke = process.argv.includes('--smoke-test')
 app.setName('Luma Dock')
-// All app documents are local and sandboxed. This is a soft process limit,
-// Chromium can still separate renderers when required.
-app.commandLine.appendSwitch('renderer-process-limit','1')
 if (smoke) {
   app.setPath('userData', fs.mkdtempSync(path.join(app.getPath('temp'), 'luma-test-')))
 }
@@ -192,7 +189,7 @@ const hardware = require('./hardware.cjs').create({
     if (!loaded || closing) return
     if (mode === 'brightness') {
       const current = hardware.primary()
-      devices.state.brightness = current?.value ?? null
+      devices.state.brightness = current?.requested ?? current?.value ?? null
       devices.state.brightnessWritable = !!current?.writable
       if (quickOpen && quickMode === 'brightness') positionQuick()
     }
@@ -428,7 +425,11 @@ function send(force) {
       geo,
       displays,
       devices: devices.state,
-      hardware: win === quick ? hardware.state : undefined,
+      hardware: win === quick
+        ? quickMode === 'volume' && devices.state.audioError
+          ? {...hardware.state, volume:{...hardware.state.volume,error:devices.state.audioError}}
+          : hardware.state
+        : undefined,
       quickOpen,
       quickMode,
       media: win === topbar || (win === quick && quickOpen && quickMode === 'media') ? media.state : undefined,

@@ -53,7 +53,7 @@ function Displays({data,call}){
   {data.items?.map(item=><section className="hw-card" key={item.id}>
     <div className="hw-screen-type"><span>{item.internal?'内置显示器':'外接显示器'}{item.primary?' · 主屏':''}</span>
      <em>{item.method||'未提供控制接口'}</em></div>
-    <Meter icon={item.internal?Laptop:Monitor} label={item.name} value={item.value} disabled={!item.writable}
+    <Meter icon={item.internal?Laptop:Monitor} label={item.name} value={item.requested??item.value} disabled={!item.writable}
      write={value=>call('hardware',{mode:'brightness',action:'set',id:item.id,value})}/>
     {(!item.writable||item.value==null)&&<p>{item.reason||(item.internal?'内屏当前无法调节，请确认屏幕已启用。':'请在显示器菜单中开启 DDC/CI，再点刷新。')}</p>}
    </section>)}

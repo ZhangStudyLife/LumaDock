@@ -29,6 +29,7 @@ function create({ notify, readonly = false, factory = channel, watchBrightness =
   let backgroundRead = null
   let tick = 0
   let visible = null
+  const requested = new Map()
 
   function stopPolling() {
     if (timer) {
@@ -88,9 +89,15 @@ function create({ notify, readonly = false, factory = channel, watchBrightness =
             result.error = '显示器没有应用目标亮度，已显示回读值。'
           }
         }
+        if (mode === 'brightness' && req.action === 'set' && !pending[mode].has(req.id)) requested.delete(req.id)
         // Never replace the previous confirmed UI with a superseded I/O reply.
-        if (pending[mode].has(key) || (mode === 'brightness' &&
+        if ((req.action !== 'list' && pending[mode].has(key)) || (mode === 'brightness' &&
             (pending[mode].has('adjust') || (req.action === 'adjust' && pending[mode].size)))) continue
+        if (mode === 'brightness') {
+          for (const item of result.items) {
+            if (requested.has(item.id)) item.requested = requested.get(item.id)
+          }
+        }
         if (mode === 'volume') {
           for (const item of result.items) {
             item.monitor = !!state.brightness?.items?.some(p => !p.internal && p.name &&
@@ -141,13 +148,16 @@ function create({ notify, readonly = false, factory = channel, watchBrightness =
         if (mode === 'brightness' && action === 'set' && target.writable && Number.isFinite(value)) {
           req.value = Math.max(0, Math.min(100, Math.round(value)))
           if (target.primary) queue.delete('adjust')
+          requested.set(id, req.value)
+          target.requested = req.value
+          notify(mode, 'pending')
         } else if (mode !== 'volume' || action !== 'select') {
           return false
         }
       }
       req.id = id
     }
-    if (action === 'list' && working.has(mode)) return true
+    if (action === 'list' && working.has(mode) && mode !== 'volume') return true
     queue.set(action === 'list' ? 'list' : mode === 'battery' ? action : id, req)
     drain(mode)
     return true
@@ -155,7 +165,8 @@ function create({ notify, readonly = false, factory = channel, watchBrightness =
 
   function primary() {
     const items = state.brightness?.items || []
-    return items.find(item => item.primary) || items[0]
+    const main = items.filter(item => item.primary)
+    return main.length === 1 ? main[0] : undefined
   }
 
   function open(mode) {

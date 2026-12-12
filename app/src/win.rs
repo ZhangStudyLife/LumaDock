@@ -149,6 +149,12 @@ unsafe extern "system" fn proc(w: HWND, m: u32, p: WPARAM, l: LPARAM) -> LRESULT
                 send(Input::Point(k, -1., -1., -2))
             }
         }
+        WM_CAPTURECHANGED | WM_CANCELMODE if NATIVE => {
+            if let Some(k) = kind {
+                send(Input::Point(k, -1., -1., -3))
+            }
+            return DefWindowProcW(w, m, p, l);
+        }
         WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONUP | WM_MOUSEWHEEL => {
             if let Some(k) = kind {
                 let mut pt = POINT {
@@ -160,10 +166,7 @@ unsafe extern "system" fn proc(w: HWND, m: u32, p: WPARAM, l: LPARAM) -> LRESULT
                         SetCapture(w);
                         1
                     }
-                    WM_LBUTTONUP => {
-                        ReleaseCapture();
-                        2
-                    }
+                    WM_LBUTTONUP => 2,
                     WM_RBUTTONUP => 3,
                     WM_MOUSEWHEEL => {
                         ScreenToClient(w, &mut pt);
@@ -184,7 +187,10 @@ unsafe extern "system" fn proc(w: HWND, m: u32, p: WPARAM, l: LPARAM) -> LRESULT
                         0
                     }
                 };
-                send(Input::Point(k, pt.x as f32, pt.y as f32, code))
+                send(Input::Point(k, pt.x as f32, pt.y as f32, code));
+                if m == WM_LBUTTONUP && GetCapture() == w {
+                    ReleaseCapture();
+                }
             }
         }
         WM_DROPFILES => {

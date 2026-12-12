@@ -7,6 +7,7 @@ param(
   [string]$Reference,
   [switch]$PanelOnly,
   [switch]$Render,
+  [switch]$Soak,
   [string]$ReferenceDigest
 )
 $ErrorActionPreference='Stop'
@@ -29,7 +30,7 @@ if($Kind -eq 'reference'){
   [IO.Compression.ZipFile]::ExtractToDirectory("$root\reference.zip","$bin\resources\app",$true)
 }
 $exe=Join-Path $bin 'LumaDock.exe'
-$meta=@{panelOnly=[bool]$PanelOnly;capture=[bool]$Render;kind=$Kind;archive=$Digest;reference=$ReferenceDigest;revision=$Revision;exe=(Get-FileHash $exe).Hash;profile=$root;formal=$false}
+$meta=@{soak=[bool]$Soak;panelOnly=[bool]$PanelOnly;capture=[bool]$Render;kind=$Kind;archive=$Digest;reference=$ReferenceDigest;revision=$Revision;exe=(Get-FileHash $exe).Hash;profile=$root;formal=$false}
 if(Test-Path "$bin\resources\app\main.cjs"){
   $meta.main=(Get-FileHash "$bin\resources\app\main.cjs").Hash
 }
@@ -37,13 +38,15 @@ $meta|ConvertTo-Json|Set-Content "$Result\metadata.json"
 $watch=[Diagnostics.Stopwatch]::StartNew()
 $rows=[Collections.Generic.List[object]]::new()
 $arguments=@('--audit-readonly')
+if($Soak){$arguments+='--audit-soak'}
+$timeout=if($Soak){810}else{118}
 if($PanelOnly){$arguments+='--audit-panel'}
 if($Render){$arguments+='--audit-render'}
 $process=Start-Process -FilePath $exe -WorkingDirectory $bin -ArgumentList $arguments -PassThru -WindowStyle Hidden
 $last=''
 $profile=$null
 try {
-  while(!$process.HasExited -and $watch.Elapsed.TotalSeconds -lt 118) {
+  while(!$process.HasExited -and $watch.Elapsed.TotalSeconds -lt $timeout) {
     $t=$watch.Elapsed.TotalSeconds
     if(!$profile){$profile=Get-ChildItem -LiteralPath $root -Filter 'luma-audit-*' -Directory|Select-Object -First 1 -ExpandProperty FullName}
     $phase='startup'
@@ -73,7 +76,7 @@ try {
   if(!$process.HasExited){$process.Kill($true);$process.WaitForExit()}
   $rows|ConvertTo-Json -Depth 8 -Compress | Set-Content "$Result\raw.json" -Encoding utf8NoBOM
   if($profile){
-    foreach($file in 'brightness.png','volume.png','controls.png','settings.png','brightness.json','volume.json','result.json','gpu.json','dock','finder','quick','settings','d3d.json'){
+    foreach($file in 'latency.json','fixture-0.png','fixture-50.png','fixture-100.png','brightness.png','volume.png','controls.png','settings.png','brightness.json','volume.json','result.json','gpu.json','dock','finder','quick','settings','d3d.json'){
       if(Test-Path -LiteralPath "$profile\$file"){Copy-Item -LiteralPath "$profile\$file" -Destination $Result}
     }
   }

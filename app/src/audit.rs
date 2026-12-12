@@ -13,6 +13,26 @@ pub(crate) fn path() -> Option<&'static Path> {
     PROFILE.get().map(|v| v.path())
 }
 
+static OPENED: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
+pub(crate) fn graphics_ready(view: &str) -> Result<()> {
+    if let Some(dir) = path() {
+        if matches!(view, "settings" | "quick") {
+            if let Some(start) = OPENED.lock().unwrap().take() {
+                let file = dir.join("latency.json");
+                let mut records: Vec<Value> = if file.exists() {
+                    serde_json::from_slice(&fs::read(&file)?)?
+                } else {
+                    vec![]
+                };
+                records.push(
+                    json!({"view":view,"openToGraphicsMs":start.elapsed().as_secs_f64()*1000.}),
+                );
+                fs::write(file, serde_json::to_vec(&records)?)?;
+            }
+        }
+    }
+    Ok(())
+}
 pub(crate) fn run(app: &mut App, elapsed: u64, last: &mut &'static str) -> Result<()> {
     let Some(dir) = path() else { return Ok(()) };
     let phase = match elapsed {
@@ -36,6 +56,9 @@ pub(crate) fn run(app: &mut App, elapsed: u64, last: &mut &'static str) -> Resul
         )?;
     }
     app.dismiss();
+    if matches!(phase, "brightness" | "settings") {
+        *OPENED.lock().unwrap() = Some(Instant::now());
+    }
     match phase {
         "brightness" | "volume" | "controls" => app.web_quick(phase, 250., false, false),
         "settings" => app.command("settings"),

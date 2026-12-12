@@ -1,16 +1,12 @@
 # Luma Dock
 
-Luma Dock 是带透明顶部栏的原生桌面 Dock。界面和动效沿用原版 React、CSS 和 Liquid Glass WebGL 2 实现。本仓库以 [807454213/LumaDock v0.13.5](https://github.com/807454213/LumaDock/tree/v0.13.5) 为基线独立开发，保留原始提交、作者和许可。
+本分支以 [807454213/LumaDock v0.13.5](https://github.com/807454213/LumaDock/tree/3520caddaf2f958fad52d388becba942b7446d67) 为唯一回归基准。保留原作者、提交历史、MIT、图标和 Liquid Glass 许可。
 
-**当前为 Rust 移植开发版。** 正式发行前需要通过功能对照、性能和回退验收。构建中的 1.0.0 是候选版本号。测试包在 [Native CI](https://github.com/ZhangStudyLife/LumaDock/actions/workflows/ci.yml) 的成功构建下，正式版以[本仓库 Releases](https://github.com/ZhangStudyLife/LumaDock/releases) 为准。
+**Alpha 6 仅用于测试，未通过正式验收。** Windows x64 的界面对照包在 CI 的 fidelity-x64 中。它使用基准版 Electron、React、CSS、WebGL 2 和原版系统模块，覆盖文件在 windows 目录。原版程序与对照程序共用只读测试入口。构建需要完整 Git 历史以提取基准提交。tools/build-fidelity.ps1 在 Windows CI 中构建两份独立的应用资源，并检查发行 CSS 和 GLSL。
 
-## Alpha 4 GPU 试用版
+Windows x86、对照用的另一份 x64 和 Ubuntu X11 使用 Rust 宿主和相同的 React 源码。Windows 使用 WebView2，Linux 使用 WebKitGTK。D3D11 光学测试只验证独立着色器和输入轨迹。native-gpu 是旧版静态贴图实验，历史版本见 14de273。各方案的性能数据不可混用。
 
-在开发分支构建时使用 `cargo build --locked --release --features native-gpu`。Windows 版使用 WGL，Ubuntu X11 版使用 EGL，Linux 开发环境另需 `libegl-dev libgl-dev`。仓库同时保留默认的 Alpha 3 WebView 实现供外观对照。
-
-原生版通过短时图形进程执行移植的 Liquid Glass 卡片和控件 GLSL，生成预乘透明纹理。显卡不支持所需的 OpenGL 版本时使用预先生成的纹理。Windows 由 GDI+ 和分层窗口完成后续合成，Linux 使用 Cairo 与 XRender。常驻进程不会创建网页视图。玻璃材质复用了原有着色计算，面板布局及动画改为 Rust 实现，未完成逐像素对照。光照贴图在启动时生成，动态折射及网页控件行为有差异。冷启动资源应单独统计。
-
-Windows 内部测试使用 `tools/measure-native.ps1`，传入 `-Binary`、`-SHA256`、`-Seconds 600 -Rounds 3`。每轮使用独立配置目录和隐藏渲染表面。只调用程序内部的按钮命中和绘制逻辑，不占用桌面工作区，不注册托盘或系统快捷键。它不能验证真实桌面的窗口切换、合成器延迟和外部输入。测试结果不得替代正式发布的同机对照和功能验收。
+[Alpha 6 审计](docs/alpha6-audit.md) · [验收及发布说明](docs/acceptance.md)
 
 ## 默认版安装和迁移
 
@@ -20,11 +16,11 @@ Windows 内部测试使用 `tools/measure-native.ps1`，传入 `-Binary`、`-SHA
 | Windows 10 1809 及以上、Windows 11，x64 | `LumaDock-<版本>-win-x64.zip` | 解压后运行 LumaDock.exe |
 | Ubuntu 22.04 / 24.04，amd64 X11 | `lumadock_<版本>_amd64.deb` | 在下载目录运行 `sudo apt install ./lumadock_<版本>_amd64.deb` |
 
-Windows 需要已安装 Microsoft Edge WebView2 Runtime，Ubuntu 需要 WebKitGTK 4.1。应用随包提供本地前端。需要可用的 WebGL 2 才能显示原版的完整玻璃材质。
+Windows Rust 测试包需要已安装 Microsoft Edge WebView2 Runtime，Ubuntu 需要 WebKitGTK 4.1。应用随包提供本地前端。需要可用的 WebGL 2 才能显示原版的完整玻璃材质。
 
 Windows 第一次切换时，先退出原版，解压到新的可写目录。原版更新器绑定了上游仓库和 Electron 文件结构。建议保留原版目录以便回退。
 
-Windows 读取 `%APPDATA%\Luma Dock\dock.json`，Ubuntu 读取 `$XDG_CONFIG_HOME/luma-dock/dock.json`，默认位于 `~/.config/luma-dock/`。首次读取已有配置会在同一目录备份 `dock.pre-native.json`。两个 Windows 版本共用配置，请避免同时运行。
+Windows 读取 `%APPDATA%\Luma Dock\dock.json`，Ubuntu 读取 `$XDG_CONFIG_HOME/luma-dock/dock.json`，默认位于 `~/.config/luma-dock/`。Rust 版首次读取已有配置会在同一目录备份 `dock.pre-native.json`。两个 Windows 版本共用配置，请避免同时运行。
 
 ## 操作
 
@@ -36,7 +32,7 @@ Windows 读取 `%APPDATA%\Luma Dock\dock.json`，Ubuntu 读取 `$XDG_CONFIG_HOME
 
 ## 编译与验证
 
-Rust 负责窗口管理、系统功能和版本更新。Windows 使用 Win32、DirectComposition、DWM 和 WebView2，Linux 使用 X11、WebKitGTK 和 D-Bus。构建时用 Node.js 24 打包原版前端，JS、CSS、着色器和许可随可执行文件分发。运行时无需安装 Node.js 或 Electron。WebView2 会创建基于 Chromium 的子进程，旧版纯原生候选的性能数据不适用于这个版本。
+以下命令适用于 Rust 方案。Rust 负责窗口管理、系统功能和版本更新。Windows 使用 Win32、DirectComposition、DWM 和 WebView2，Linux 使用 X11、WebKitGTK 和 D-Bus。构建时用 Node.js 24 打包原版前端，JS、CSS、着色器和许可随可执行文件分发。运行时无需安装 Node.js 或 Electron。WebView2 会创建基于 Chromium 的子进程，旧版纯原生候选的性能数据不适用于这个版本。
 
 CI 以 Rust 1.93.0、MSVC x86/x64 和 Ubuntu 22.04 为构建环境。Windows 需要 MSVC 桌面 C++ 工具链及 Windows SDK，x86 构建还需要 NASM。Ubuntu 构建依赖为 `build-essential pkg-config libpango1.0-dev libcairo2-dev libdbus-1-dev libpulse-dev libgdk-pixbuf-2.0-dev libwebkit2gtk-4.1-dev`。
 

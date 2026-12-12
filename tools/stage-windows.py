@@ -34,6 +34,8 @@ replace("    dialog.showErrorBox('Luma Dock', err.message)","    if (audit) log(
 replace("      sandbox: true,", """      sandbox: true,
       offscreen: audit && process.argv.includes('--audit-render'),""")
 replace('  if (!normal) win.setAlwaysOnTop',"""  if (audit) {
+    const created=performance.now()
+    win.webContents.once('did-finish-load',()=>{win.auditLoad=performance.now()-created})
     win.setAlwaysOnTop(false)
     win.setSkipTaskbar(true)
     win.setFocusable(false)

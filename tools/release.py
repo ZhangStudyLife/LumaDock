@@ -46,9 +46,9 @@ def metrics(platform, scene, revision):
     cpu, private = [], []
     for run in data["runs"]:
         rows = run["samples"]
-        if len(rows) != 601 or any(abs(row[0] - i) > 1 or not all(
+        if len(rows) != 601 or any(len(row)<5 or abs(row[0] - i) > 1 or not all(
                 isinstance(x, (float, int)) and math.isfinite(x) for x in row)
-                or len(row)<5 or row[1] < 0 or row[2] <= 0 or row[3] < row[2] or row[4] < 1
+                or row[1] < 0 or row[2] <= 0 or row[3] < row[2] or row[4] < 1
                 for i, row in enumerate(rows)):
             raise ValueError(f"Invalid samples in {path}")
         if rows[0][1] != 0 or any(a[1] > b[1] for a,b in zip(rows,rows[1:])):
