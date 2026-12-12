@@ -55,7 +55,7 @@ function Displays({data,call}){
      <em>{item.method||'未提供控制接口'}</em></div>
     <Meter icon={item.internal?Laptop:Monitor} label={item.name} value={item.value} disabled={!item.writable}
      write={value=>call('hardware',{mode:'brightness',action:'set',id:item.id,value})}/>
-    {(!item.writable||item.value==null)&&<p>{item.internal?'内屏当前无法调节，请确认屏幕已启用。':'请在显示器菜单中开启 DDC/CI，再点刷新。'}</p>}
+    {(!item.writable||item.value==null)&&<p>{item.reason||(item.internal?'内屏当前无法调节，请确认屏幕已启用。':'请在显示器菜单中开启 DDC/CI，再点刷新。')}</p>}
    </section>)}
    {!data.items?.length&&!data.error&&<p>当前没有可用的显示器</p>}
  </div>

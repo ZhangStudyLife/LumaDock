@@ -3,7 +3,8 @@
 import { createHash } from 'node:crypto'
 import { readFileSync, readdirSync } from 'node:fs'
 import assert from 'node:assert/strict'
-const assets = new URL('../frontend/dist/assets/', import.meta.url)
+import { pathToFileURL } from 'node:url'
+const assets = process.argv[2] ? pathToFileURL(process.argv[2] + '/') : new URL('../frontend/dist/assets/', import.meta.url)
 const files = readdirSync(assets)
 function asset(prefix, ext) {
   const names = files.filter(name => name.startsWith(prefix + '-') && name.endsWith(ext))

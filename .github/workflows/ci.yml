@@ -12,6 +12,27 @@ env:
   LUMA_VERSION: ${{ inputs.version || '1.0.0' }}
   CARGO_TERM_COLOR: never
 jobs:
+  fidelity:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: ./tools/build-fidelity.ps1
+        shell: pwsh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fidelity-x64
+          path: fidelity/*
+          compression-level: 0
+      - uses: actions/upload-artifact@v4
+        if: github.ref == 'refs/heads/refactor/alpha6'
+        with:
+          name: reference-app
+          path: reference-app.zip
   build:
     strategy:
       fail-fast: false
