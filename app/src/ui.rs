@@ -458,11 +458,33 @@ impl App {
     }
     pub fn add_paths(&mut self, paths: Vec<String>) {
         for path in paths {
+            let candidate = Path::new(&path);
+            if !candidate.is_absolute() || !candidate.exists() {
+                continue;
+            }
+            if cfg!(windows)
+                && !candidate.is_dir()
+                && !candidate
+                    .extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case("exe") || e.eq_ignore_ascii_case("lnk"))
+            {
+                continue;
+            }
             if self.cfg.pins.len() < 24 && !self.cfg.pins.iter().any(|p| p.path == path) {
                 self.cfg.pins.push(platform::pin(path))
             }
         }
         self.save()
+    }
+    pub fn paste(&mut self, text: String) {
+        if matches!(
+            self.panel.as_str(),
+            "password" | "path" | "city" | "catalog" | "jump"
+        ) {
+            self.input.push_str(text.lines().next().unwrap_or_default());
+            self.scroll = 0;
+            self.dirty = true;
+        }
     }
     pub fn key(&mut self, key: &str) {
         match key {
@@ -496,7 +518,7 @@ impl App {
             }
             _ if matches!(
                 self.panel.as_str(),
-                "city" | "path" | "password" | "catalog"
+                "city" | "path" | "password" | "catalog" | "jump"
             ) && key.chars().count() == 1 =>
             {
                 self.input.push_str(key);
@@ -826,6 +848,10 @@ impl App {
                 self.cfg.prefs["dockPack"] = json!("original");
                 self.save()
             }
+            "jump" => {
+                self.show("jump");
+                self.input = self.date.format("%Y-%m-%d").to_string()
+            }
             "month" => self.month(arg.parse().unwrap_or(0)),
             "today" => {
                 self.date = Local::now().date_naive();
@@ -863,7 +889,8 @@ impl App {
                     self.device(&format!("connect:{}\n{secret}", self.network));
                     self.dismiss()
                 }
-                "calendar" => {
+                "jump" => {
+                    self.panel = "calendar".into();
                     if let Ok(d) = NaiveDate::parse_from_str(&self.input, "%Y-%m-%d") {
                         self.date = d;
                         self.fetch()
@@ -1261,6 +1288,7 @@ impl App {
             "wifi" => "Wi-Fi",
             "bluetooth" => "蓝牙",
             "calendar" => "日历与天气",
+            "jump" => "日期   YYYY-MM-DD",
             "folders" => "常用文件夹",
             "catalog" => "固定应用",
             "media" => "正在播放",
@@ -1521,7 +1549,7 @@ impl App {
                 let date = self.date;
                 buttons!(
                     ("‹", "month:-1"),
-                    (date.format("%Y 年 %m 月").to_string(), "today"),
+                    (date.format("%Y 年 %m 月").to_string(), "jump"),
                     ("›", "month:1")
                 );
                 let start = date.with_day(1).unwrap().weekday().num_days_from_monday();
@@ -1547,6 +1575,7 @@ impl App {
                         )
                     }
                 }
+                s.button(rect(328., 309., 55., 28.), "今天", "today", false);
                 let lunar =
                     SolarDate::from_ymd(date.year() as _, date.month() as _, date.day() as _)
                         .ok()
@@ -1554,7 +1583,7 @@ impl App {
                         .map(|v| format!("{v:#}"))
                         .unwrap_or_default();
                 s.text(
-                    rect(14., 310., 375., 31.),
+                    rect(12., 310., 308., 31.),
                     format!("农历  {lunar}"),
                     13.,
                     INK,
@@ -1589,7 +1618,7 @@ impl App {
                     }
                 }
             }
-            "city" | "path" | "password" | "catalog" => {
+            "city" | "path" | "password" | "catalog" | "jump" => {
                 let value = if key == "password" {
                     "•".repeat(self.input.chars().count())
                 } else if self.input.is_empty() {
@@ -1802,4 +1831,117 @@ impl App {
 }
 fn index(key: &str, prefix: &str) -> Option<usize> {
     key.strip_prefix(prefix)?.parse().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn state() -> App {
+        let mut c = Config::default();
+        c.pins = vec![Pin::from("example".into())];
+        c.prefs["autoUpdates"] = json!(false);
+        let (tx, _) = mpsc::channel();
+        let mut a = App::new(
+            c,
+            PathBuf::new(),
+            Sender {
+                tx,
+                wake: Arc::new(|| {}),
+            },
+            vec![Monitor {
+                id: "primary".into(),
+                rect: rect(-1920., 0., 1920., 1080.),
+                scale: 1.5,
+            }],
+        );
+        a.sync(&mut []);
+        a
+    }
+    #[test]
+    fn dock_fits_on_scaled_display() {
+        let mut a = state();
+        for side in ["left", "right", "bottom"] {
+            a.cfg.prefs["position"] = json!(side);
+            for scene in a.frames() {
+                assert!(
+                    scene.area.x >= -1920.
+                        && scene.area.x + scene.area.w <= 0.1
+                        && scene.area.y >= 0.
+                        && scene.area.y + scene.area.h <= 1080.1
+                );
+                if scene.kind == Kind::Dock {
+                    assert_eq!(
+                        scene
+                            .hits
+                            .iter()
+                            .filter(|(_, cmd)| cmd.starts_with("item:"))
+                            .count(),
+                        3
+                    );
+                }
+            }
+        }
+    }
+    #[test]
+    fn hiding_and_hover_expiry() {
+        let mut a = state();
+        a.cfg.prefs["hide"] = json!(true);
+        let t = Instant::now();
+        a.left_at = t;
+        a.hover = Some(0);
+        a.leave = Some(t + ms(110));
+        a.tick(t + ms(120));
+        assert!(a.hover.is_none());
+        assert!(!a.hidden);
+        a.tick(t + ms(651));
+        assert!(a.hidden);
+        a.inside = true;
+        a.tick(t + ms(660));
+        assert!(!a.hidden);
+    }
+    #[test]
+    fn grouping_and_panel_geometry() {
+        let mut a = state();
+        let mut windows = [
+            Window {
+                id: 1,
+                path: "example".into(),
+                ..Default::default()
+            },
+            Window {
+                id: 2,
+                path: "example".into(),
+                ..Default::default()
+            },
+        ];
+        a.sync(&mut windows);
+        assert_eq!(a.items[0].1.len(), 2);
+        for key in [
+            "settings",
+            "clock",
+            "layout",
+            "style",
+            "icons",
+            "updates",
+            "calendar",
+            "controls",
+            "volume",
+            "brightness",
+            "media",
+            "wifi",
+            "bluetooth",
+            "week",
+            "folders",
+            "menu",
+        ] {
+            a.panel = key.into();
+            let s = a.panel_scene(rect(0., 0., 1920., 1080.), 1.);
+            for (r, cmd) in s.hits {
+                assert!(
+                    r.x >= 0. && r.y >= 0. && r.x + r.w <= s.area.w && r.y + r.h <= s.area.h,
+                    "{key} {cmd} {r:?}"
+                );
+            }
+        }
+    }
 }

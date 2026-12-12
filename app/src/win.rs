@@ -82,6 +82,23 @@ unsafe extern "system" fn proc(w: HWND, m: u32, p: WPARAM, l: LPARAM) -> LRESULT
                 send(Input::Key(k.into()))
             }
         }
+        WM_CHAR if p == 22 => {
+            use windows_sys::Win32::System::{DataExchange::*, Memory::*};
+            if OpenClipboard(w) != 0 {
+                let handle = GetClipboardData(13);
+                if !handle.is_null() {
+                    let ptr = GlobalLock(handle) as *const u16;
+                    if !ptr.is_null() {
+                        let data =
+                            std::slice::from_raw_parts(ptr, (GlobalSize(handle) / 2).min(4096));
+                        let n = data.iter().position(|v| *v == 0).unwrap_or(data.len());
+                        send(Input::Paste(String::from_utf16_lossy(&data[..n])));
+                        GlobalUnlock(handle);
+                    }
+                }
+                CloseClipboard();
+            }
+        }
         WM_CHAR => {
             if let Some(c) = char::from_u32(p as u32).filter(|c| !c.is_control()) {
                 send(Input::Key(c.to_string()))

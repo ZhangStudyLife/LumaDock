@@ -177,6 +177,7 @@ fn run() -> Result<()> {
             Input::Blur => app.dismiss(),
             Input::Drop(paths) => app.add_paths(paths),
             Input::Key(key) => app.key(&key),
+            Input::Paste(value) => app.paste(value),
             Input::Point(kind, x, y, button) => {
                 if let Some(s) = surfaces.get(&kind) {
                     app.pointer(kind, s, x, y, button)
@@ -209,6 +210,7 @@ enum Input {
     Blur,
     Drop(Vec<String>),
     Key(String),
+    Paste(String),
     Point(Kind, f32, f32, i32),
 }
 fn main() {

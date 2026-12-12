@@ -23,6 +23,8 @@ x11rb::atom_manager! {
  _NET_WM_STATE,_NET_WM_STATE_ABOVE,_NET_WM_STATE_STICKY,_NET_WM_STATE_SKIP_TASKBAR,_NET_WM_STATE_FULLSCREEN,
  _NET_WM_STRUT_PARTIAL,_NET_WM_ICON,WM_CHANGE_STATE,WM_PROTOCOLS,WM_DELETE_WINDOW,
  _LUMA_DOCK,_LUMA_ACTIVATE,_NET_SYSTEM_TRAY_S0,_NET_SYSTEM_TRAY_OPCODE,_XEMBED_INFO,
+ XdndAware,XdndEnter,XdndPosition,XdndStatus,XdndDrop,XdndSelection,XdndFinished,XdndActionCopy,XdndLeave,XdndTypeList,
+ _LUMA_DROP,CLIPBOARD,_LUMA_PASTE,
  }
 }
 fn prop(c: &X, w: u32, a: u32) -> Vec<u32> {
@@ -129,6 +131,8 @@ pub struct Host {
     key: u8,
     shortcut: String,
     thumb: Option<(u32, u32, u32)>,
+    drop_source: Option<u32>,
+    uri_list: u32,
     clients: HashMap<u32, Window>,
     order: Vec<u32>,
     changed: std::collections::HashSet<u32>,
@@ -139,6 +143,7 @@ impl Host {
     pub fn new() -> Result<Self> {
         let (c, screen) = x11rb::connect(None)?;
         let a = Atoms::new(&c)?.reply()?;
+        let uri_list = c.intern_atom(false, b"text/uri-list")?.reply()?.atom;
         let sc = &c.setup().roots[screen];
         let root = sc.root;
         let visual = sc
@@ -221,6 +226,8 @@ impl Host {
             key: 0,
             shortcut: String::new(),
             thumb: None,
+            drop_source: None,
+            uri_list,
             clients: HashMap::new(),
             order: vec![],
             changed: Default::default(),
@@ -381,6 +388,9 @@ impl Host {
                 .colormap(self.colormap),
         )?
         .check()?;
+        if s.kind == Kind::Dock {
+            c.change_property32(PropMode::REPLACE, w, a.XdndAware, AtomEnum::ATOM, &[5])?;
+        }
         c.change_property8(
             PropMode::REPLACE,
             w,
@@ -787,6 +797,17 @@ impl Host {
                             .get(usize::from(e.state.contains(KeyButMask::SHIFT)))
                             .copied()
                             .unwrap_or_default();
+                        if k == 0x76 && e.state.contains(KeyButMask::CONTROL) {
+                            self.c.convert_selection(
+                                e.event,
+                                self.a.CLIPBOARD,
+                                self.a.UTF8_STRING,
+                                self.a._LUMA_PASTE,
+                                e.time,
+                            )?;
+                            self.c.flush()?;
+                            continue;
+                        }
                         let key = match k {
                             0xff1b => "Escape".into(),
                             0xff08 => "BackSpace".into(),
@@ -797,6 +818,111 @@ impl Host {
                             _ => continue,
                         };
                         return Ok(Input::Key(key));
+                    }
+                    XEvent::ClientMessage(e)
+                        if e.type_ == self.a.XdndEnter && kind(e.window) == Kind::Dock =>
+                    {
+                        let d = e.data.as_data32();
+                        let types = if d[1] & 1 == 1 {
+                            prop(&self.c, d[0], self.a.XdndTypeList)
+                        } else {
+                            d[2..].to_vec()
+                        };
+                        self.drop_source = types.contains(&self.uri_list).then_some(d[0]);
+                    }
+                    XEvent::ClientMessage(e) if e.type_ == self.a.XdndLeave => {
+                        self.drop_source = None
+                    }
+                    XEvent::ClientMessage(e) if e.type_ == self.a.XdndPosition => {
+                        let source = e.data.as_data32()[0];
+                        let yes = self.drop_source == Some(source);
+                        let response = ClientMessageEvent::new(
+                            32,
+                            source,
+                            self.a.XdndStatus,
+                            [
+                                e.window,
+                                if yes { 3 } else { 2 },
+                                0,
+                                0,
+                                if yes { self.a.XdndActionCopy } else { 0 },
+                            ],
+                        );
+                        self.c
+                            .send_event(false, source, EventMask::NO_EVENT, response)?;
+                        self.c.flush()?;
+                    }
+                    XEvent::ClientMessage(e)
+                        if e.type_ == self.a.XdndDrop
+                            && self.drop_source == Some(e.data.as_data32()[0]) =>
+                    {
+                        self.c.convert_selection(
+                            e.window,
+                            self.a.XdndSelection,
+                            self.uri_list,
+                            self.a._LUMA_DROP,
+                            e.data.as_data32()[2],
+                        )?;
+                        self.c.flush()?;
+                    }
+                    XEvent::SelectionNotify(e) if e.selection == self.a.XdndSelection => {
+                        let Some(source) = self.drop_source.take() else {
+                            continue;
+                        };
+                        let mut paths = vec![];
+                        if e.property == self.a._LUMA_DROP {
+                            let data = self
+                                .c
+                                .get_property(
+                                    true,
+                                    e.requestor,
+                                    e.property,
+                                    self.uri_list,
+                                    0,
+                                    65536,
+                                )?
+                                .reply()?;
+                            for line in String::from_utf8_lossy(&data.value).lines() {
+                                if let Ok((file, None)) = pangocairo::glib::filename_from_uri(line)
+                                {
+                                    if file.is_absolute() && file.exists() {
+                                        paths.push(file.to_string_lossy().into_owned())
+                                    }
+                                }
+                            }
+                        }
+                        let response = ClientMessageEvent::new(
+                            32,
+                            source,
+                            self.a.XdndFinished,
+                            [
+                                e.requestor,
+                                u32::from(!paths.is_empty()),
+                                self.a.XdndActionCopy,
+                                0,
+                                0,
+                            ],
+                        );
+                        self.c
+                            .send_event(false, source, EventMask::NO_EVENT, response)?;
+                        self.c.flush()?;
+                        return Ok(Input::Drop(paths));
+                    }
+                    XEvent::SelectionNotify(e) if e.property == self.a._LUMA_PASTE => {
+                        let data = self
+                            .c
+                            .get_property(
+                                true,
+                                e.requestor,
+                                e.property,
+                                self.a.UTF8_STRING,
+                                0,
+                                4096,
+                            )?
+                            .reply()?;
+                        return Ok(Input::Paste(
+                            String::from_utf8_lossy(&data.value).to_string(),
+                        ));
                     }
                     XEvent::ClientMessage(e) if e.type_ == self.a._LUMA_ACTIVATE => {
                         return Ok(Input::Action("settings".into()))
