@@ -1076,4 +1076,75 @@ mod view_tests {
         app.dismiss();
         assert_eq!(closed, app.web_state("quick"));
     }
+    #[test]
+    fn right_group_routes_stay_on_the_selected_screen() {
+        let mut app = views();
+        app.cfg.prefs["position"] = json!("left");
+        app.cfg.prefs["barIconSize"] = json!(13);
+        app.cfg.prefs["barDragSnap"] = json!(true);
+        app.monitors[0].rect = rect(-1920., 0., 1920., 1080.);
+        app.monitors[0].scale = 1.5;
+        // Keep device reads queued. Routing must not wait for hardware replies.
+        app.busy = true;
+        for mode in [
+            "volume",
+            "brightness",
+            "wifi",
+            "bluetooth",
+            "battery",
+            "controls",
+            "calendar",
+        ] {
+            let result = app
+                .web_call("finder", 1, "quick", json!({"mode":mode,"x":1270.}))
+                .unwrap();
+            assert_eq!(result, Some(json!(true)));
+            let state = app.web_state("quick");
+            assert_eq!(state["quickOpen"], true);
+            assert_eq!(state["quickMode"], mode);
+            assert_eq!(app.web_state("finder")["quickMode"], mode);
+            let popup = app
+                .web_frames()
+                .into_iter()
+                .find(|f| f.kind == Kind::Panel)
+                .unwrap();
+            assert!(popup.area.x >= -1920. && popup.area.x + popup.area.w <= 1.);
+            assert!(popup.area.y >= 58. && popup.area.y + popup.area.h <= 1080.);
+        }
+        app.web_call("finder", 2, "quick", json!({"mode":"calendar","x":1270.}))
+            .unwrap();
+        assert_eq!(app.web_state("quick")["quickOpen"], false);
+        assert!(!app.web_frames().iter().any(|s| s.kind == Kind::Panel));
+    }
+
+    #[test]
+    fn delayed_probe_does_not_complete_an_unrelated_device_command() {
+        let mut app = views();
+        app.busy = true;
+        app.device("set:volume:21");
+        app.device("set:volume:45");
+        app.device("brightness:2");
+        app.accept(Event::Probe(json!({"wifi":true})));
+        assert!(app.busy);
+        assert_eq!(app.pending.len(), 2);
+        assert_eq!(app.pending[0], "set:volume:45");
+        assert_eq!(app.pending[1], "brightness:2");
+    }
+
+    #[test]
+    fn preference_drag_updates_preview_before_saving_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = views();
+        app.dir = dir.path().into();
+        for pc in [20, 35, 61] {
+            app.web_pref(&json!({"dockOpacity":pc})).unwrap();
+            assert_eq!(app.web_state("dock")["prefs"]["dockOpacity"], pc);
+        }
+        assert!(!app.dir.join("dock.json").exists());
+        app.tick(app.save_after.unwrap() + ms(1));
+        let data: Value =
+            serde_json::from_slice(&std::fs::read(app.dir.join("dock.json")).unwrap()).unwrap();
+        assert_eq!(data["prefs"]["dockOpacity"], 61);
+        assert!(app.save_after.is_none());
+    }
 }

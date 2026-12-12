@@ -883,7 +883,7 @@ impl Host {
                         };
                         if frame.kind == Kind::Dock {
                             // A Win32 region clips composition as well as input. Wait for the
-                            // 110 ms hover grace + 210 ms shrink, or the 240 ms slide to finish.
+                            // 110 ms preview grace + 85 ms shrink, or the 240 ms slide to finish.
                             KillTimer(hwnd, FINISH_DOCK_TRANSITION);
                             NEXT_CLIP.with(|next| next.set(None));
                             let shrinking = saved.get(&Kind::Dock).is_some_and(|last| {
@@ -918,6 +918,9 @@ impl Host {
     }
     pub fn panel_loaded(&mut self, name: &str) -> Result<()> {
         self.panels.loaded(name)
+    }
+    pub fn focus_settings(&self) {
+        self.panels.focus_settings()
     }
     pub fn quick_blurred(&self, epoch: u64) -> bool {
         self.panels.blurred(epoch)

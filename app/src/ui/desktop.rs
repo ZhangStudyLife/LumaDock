@@ -266,6 +266,14 @@ impl App {
         host.web_menu(&actions)
     }
     pub fn web_command(&mut self, host: &mut platform::Host, cmd: &str) -> Result<()> {
+        #[cfg(windows)]
+        if matches!(cmd, "settings" | "updates") && self.panel == "settings" {
+            host.focus_settings();
+            if cmd == "updates" {
+                self.check(true)
+            }
+            return Ok(());
+        }
         match cmd {
             "menu" => self.popup(host, None)?,
             "settings" => {

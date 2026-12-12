@@ -83,6 +83,16 @@ impl Panels {
         }
         Ok(())
     }
+    pub(super) fn focus_settings(&self) {
+        if let Some(panel) = self.surfaces.get("settings").filter(|p| p.visible) {
+            unsafe {
+                if IsIconic(panel.hwnd) != 0 {
+                    ShowWindow(panel.hwnd, SW_RESTORE);
+                }
+                SetForegroundWindow(panel.hwnd);
+            }
+        }
+    }
     pub(super) fn blurred(&self, epoch: u64) -> bool {
         let Some(p) = self.surfaces.get("quick") else {
             return false;
