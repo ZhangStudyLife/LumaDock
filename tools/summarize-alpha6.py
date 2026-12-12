@@ -61,9 +61,9 @@ def aggregate(rows):
     return totals
 
 def summary(rows):
-    for phase in ['startup','idle','brightness','volume','controls','settings','panels','recovery','motion','cycles','all']:
+    for phase in ['startup','idle','brightness','volume','wifi','hover','controls','settings','panels','recovery','motion','cycles','all']:
         selected=[s for s in rows if phase==s['phase'] or phase=='all' or
-                  (phase=='panels' and s['phase'] in ('volume','brightness','controls','settings')) or
+                  (phase=='panels' and s['phase'] in ('volume','brightness','wifi','controls','settings')) or
                   (phase=='startup' and s['phase']=='warm')]
         if not selected: continue
         elapsed=selected[-1]['t']-selected[0]['t']

@@ -1,6 +1,6 @@
 """Generate the native interface directly from the controlled React sources."""
 from pathlib import Path
-import re,json
+import re,json,subprocess
 src=Path('frontend/src')
 root=src/'components/liquid-glass/controls'
 spec={}
@@ -47,6 +47,10 @@ for name,file in [('panel','finder.css'),('hardware','hardware.css'),('wifi','co
 card=(root.parent/'glass-card.tsx').read_text()
 value("cardLight",card,r'light: ([0-9.]+)')
 value("cardShine",card,r'shadow: ([0-9.]+)')
+original=subprocess.check_output(['git','show','3520caddaf2f958fad52d388becba942b7446d67:connections.cjs'],text=True)
+spec['messages']=dict(re.findall(r"^\s*'?([\w-]+)'?: '([^']+)',",original,re.M))
+for name,reason in re.findall(r"^\s*'([\w-]+)': '([^']+)',",Path('windows/hardware.cjs').read_text(),re.M):
+    spec['messages'].setdefault(name,reason)
 spec['svg']=json.loads(Path('app/icons.json').read_text())
 spec['layout']=json.loads(Path('bar-layout.json').read_text())
 spec['bar']=json.loads(Path('bar-style.json').read_text())
