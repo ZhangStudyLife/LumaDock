@@ -50,6 +50,7 @@ test('Finder keeps both state subscribers and audio feedback; renderer failure i
 test('Escape in a child view returns to the control center before dismissing', () => {
   const { page, messages, events } = host('#quick')
   page.lumaReceive({type: 'state', data: {quickOpen: true, fromCenter: true}})
+  assert.deepEqual(messages.shift(), {seq: 1, cmd: 'graphics', arg: {webgl2: true}})
   page.lumaReceive({type: 'escape'})
   page.lumaReceive({type: 'state', data: {quickOpen: true, fromCenter: false}})
   events.keydown({key: 'Escape', repeat: true})
@@ -57,6 +58,6 @@ test('Escape in a child view returns to the control center before dismissing', (
   page.lumaReceive({type: 'state', data: {quickOpen: false}})
   page.lumaReceive({type: 'escape'})
   assert.deepEqual(messages, [
-    {seq: 1, cmd: 'center-page', arg: 'controls'}, {seq: 2, cmd: 'dismiss', arg: null},
+    {seq: 2, cmd: 'center-page', arg: 'controls'}, {seq: 3, cmd: 'dismiss', arg: null},
   ])
 })

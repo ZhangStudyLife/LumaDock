@@ -40,7 +40,7 @@ export function installBridge(page, getGlassEngine) {
     switch (type) {
       case 'state':
         // Probe the actual shared renderer once, without allocating a second GPU context.
-        if (!state && !getGlassEngine()) call('graphics', { webgl2: false })
+        if (!state) call('graphics', { webgl2: Boolean(getGlassEngine()) })
         state = data
         for (const listener of listeners) listener(data)
         break

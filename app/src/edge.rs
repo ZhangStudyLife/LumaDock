@@ -99,7 +99,8 @@ impl Engine {
                 if let Some(args) = args {
                     let mut uri = PWSTR::null();
                     args.Uri(&mut uri)?;
-                    if take_pwstr(uri) != allowed {
+                    let uri = take_pwstr(uri);
+                    if uri != allowed && uri != SITE {
                         args.SetCancel(true)?;
                     }
                 }
@@ -320,7 +321,7 @@ struct DropProxy {
     controller: ICoreWebView2CompositionController3,
 }
 impl DropProxy {
-    fn local(&self, p: POINTL) -> Point {
+    fn local(&self, p: &POINTL) -> Point {
         let mut pt = POINT { x: p.x, y: p.y };
         unsafe {
             ScreenToClient(self.hwnd.0, &mut pt);
@@ -333,7 +334,7 @@ impl IDropTarget_Impl for DropProxy_Impl {
         &self,
         d: windows_core::Ref<IDataObject>,
         keys: MODIFIERKEYS_FLAGS,
-        pt: POINTL,
+        pt: &POINTL,
         effect: *mut DROPEFFECT,
     ) -> windows::core::Result<()> {
         unsafe {
@@ -344,7 +345,7 @@ impl IDropTarget_Impl for DropProxy_Impl {
     fn DragOver(
         &self,
         keys: MODIFIERKEYS_FLAGS,
-        pt: POINTL,
+        pt: &POINTL,
         effect: *mut DROPEFFECT,
     ) -> windows::core::Result<()> {
         unsafe {
@@ -359,7 +360,7 @@ impl IDropTarget_Impl for DropProxy_Impl {
         &self,
         d: windows_core::Ref<IDataObject>,
         keys: MODIFIERKEYS_FLAGS,
-        pt: POINTL,
+        pt: &POINTL,
         effect: *mut DROPEFFECT,
     ) -> windows::core::Result<()> {
         unsafe {

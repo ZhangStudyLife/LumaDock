@@ -55,7 +55,15 @@ impl App {
         } else {
             n("edge")
         };
-        let span = n("span") + 4.;
+        let span = if self.web_hover {
+            if side {
+                area.h
+            } else {
+                area.w
+            }
+        } else {
+            n("span") + 4.
+        };
         dock.hit(
             if side {
                 rect(
@@ -302,8 +310,20 @@ impl App {
         };
         match cmd {
             "graphics" => {
-                self.notification =
-                    Some("WebGL 2 初始化失败，玻璃效果不可用。请检查显卡驱动及硬件加速。".into())
+                let enabled = arg["webgl2"] == true;
+                if !enabled {
+                    self.notification = Some(
+                        "WebGL 2 初始化失败，玻璃效果不可用。请检查显卡驱动及硬件加速。".into(),
+                    )
+                }
+                if let Some(folder) = std::env::var_os("LUMA_RENDER_CHECK") {
+                    if matches!(view, "dock" | "finder" | "quick" | "settings") {
+                        fs::write(
+                            PathBuf::from(folder).join(view),
+                            if enabled { "WebGL2" } else { "CSS fallback" },
+                        )?;
+                    }
+                }
             }
             "dock-started" => {}
             "hover" if view == "dock" => {

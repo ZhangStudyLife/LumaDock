@@ -72,6 +72,10 @@ jobs:
             if ($file.ReadUInt16() -ne $expected) { throw "Wrong executable architecture" }
           } finally { $file.Dispose() }
           Compress-Archive stage/* "release/LumaDock-$env:LUMA_VERSION-${{ matrix.arch }}.zip"
+      - name: Verify Windows renderer startup
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./tools/check-startup.ps1
       - if: runner.os == 'Linux'
         run: bash tools/package-deb.sh "$LUMA_VERSION" target/${{ matrix.target }}/release/lumadock
       - uses: actions/upload-artifact@v4
@@ -86,6 +90,7 @@ jobs:
         os: [ubuntu-22.04, ubuntu-24.04]
     runs-on: ${{ matrix.os }}
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           name: linux-amd64
@@ -93,6 +98,7 @@ jobs:
           sources=/etc/apt/sources.list
           if [ -f /etc/apt/sources.list.d/ubuntu.sources ]; then sources=/etc/apt/sources.list.d/ubuntu.sources; fi
           sudo apt-get -o Dir::Etc::sourceparts=- -o Dir::Etc::sourcelist="$sources" update
-          sudo apt-get install -y --no-install-recommends ./*.deb
+          sudo apt-get install -y --no-install-recommends ./*.deb xvfb xauth dbus-x11 openbox picom libgl1-mesa-dri
           test "$(lumadock --version)" = "Luma Dock $LUMA_VERSION"
+          bash tools/check-startup.sh
           sudo apt-get remove -y lumadock
