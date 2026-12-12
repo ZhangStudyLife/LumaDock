@@ -241,12 +241,13 @@ struct Surface{
         u[8]=unit*dpi;u[9]=1/u[8];u[10]=rad;u[11]=std::clamp(rad*1.2f,2.f,50.4f);
         u[13]=12.348f;u[14]=rad;
         std::fill(u+16,u+24,rad);
-        u[58]=.55f;u[59]=.08f;u[60]=.10f;u[61]=.30f;u[63]=1;u[64]=.02f;
+        float strength=std::max(.0001f,design::cardLight);
+        u[58]=.55f*strength;u[59]=.08f*strength;u[60]=.10f*strength;u[61]=.30f*strength;u[62]=.02f*strength;u[63]=1;u[64]=.02f;
         u[66]=20;u[69]=.94f;u[70]=.2f;
         u[72]=u[73]=u[74]=1;
         u[76]=float(color>>16&255)/255;u[77]=float(color>>8&255)/255;u[78]=float(color&255)/255;
-        u[103]=1;u[104]=1.5f;u[105]=12;u[106]=.245f;u[114]=1;u[116]=.6f;
-        u[128]=lightX/unit-u[2];u[129]=lightY/unit-u[3];u[130]=80/unit;u[131]=lightX>=0?.12f:0;
+        u[103]=1;u[104]=1.5f;u[105]=12;u[106]=.245f;u[114]=1;u[116]=0;
+        u[128]=lightX/unit-u[2];u[129]=lightY/unit-u[3];u[130]=80/unit;u[131]=0; // Original tinted cards opt out of cursorLight.
         u[134]=1.6f;u[135]=.35f;u[143]=1;u[149]=1/unit;
         u[154]=u[155]=1;u[162]=10;u[170]=1;u[173]=1;
         pass(g.plate.Get(),u,{0,0,width/dpi,height/dpi},alpha);

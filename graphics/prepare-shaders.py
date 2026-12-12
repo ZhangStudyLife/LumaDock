@@ -30,3 +30,9 @@ float4 main(float4 position:SV_Position,float2 uv:TEXCOORD0):SV_Target{
     return b+a*(1-b.a);
 }
 """.replace("Uu",prefix+"u"))
+# The fullscreen VS emits SV_Position in register zero. Do not assume the
+# GLSL-derived pixel signature (TEXCOORD0 only) has a matching register.
+s=s.replace('SPIRV_Cross_Output main(SPIRV_Cross_Input stage_input)','SPIRV_Cross_Output main(float4 pos : SV_Position)')
+s=s.replace('vUv = stage_input.vUv;',f'vUv = float2(pos.x/{prefix}uSize.x,1.0-pos.y/{prefix}uSize.y);')
+assert 'stage_input.vUv' not in s
+file.write_text(s)

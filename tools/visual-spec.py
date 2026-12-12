@@ -44,6 +44,9 @@ for name,file in [('bar','Finder.jsx'),('dock','main.jsx')]:
         spec[name+theme]=int(color,16)
 for name,file in [('panel','finder.css'),('hardware','hardware.css'),('wifi','connections.css'),('dock','base.css')]:
     spec[name+'CSS']=(src/file).read_text()
+card=(root.parent/'glass-card.tsx').read_text()
+value("cardLight",card,r'light: ([0-9.]+)')
+value("cardShine",card,r'shadow: ([0-9.]+)')
 spec['svg']=json.loads(Path('app/icons.json').read_text())
 spec['layout']=json.loads(Path('bar-layout.json').read_text())
 spec['bar']=json.loads(Path('bar-style.json').read_text())
