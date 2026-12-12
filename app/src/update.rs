@@ -73,7 +73,18 @@ fn release(id: &str) -> Result<Release> {
     )
 }
 pub fn latest() -> Result<Option<Release>> {
-    let r = release("latest")?;
+    let r = match release("latest") {
+        Ok(r) => r,
+        Err(e)
+            if matches!(
+                e.downcast_ref::<ureq::Error>(),
+                Some(ureq::Error::StatusCode(404))
+            ) =>
+        {
+            return Ok(None)
+        }
+        Err(e) => return Err(e),
+    };
     Ok((Version::parse(&r.version)? > Version::parse(VERSION)?).then_some(r))
 }
 fn verify(path: &Path, v: &Release) -> Result<()> {
@@ -125,6 +136,44 @@ fn fetch(dest: &Path, v: &Release, tx: &Sender, cancel: &AtomicBool) -> Result<(
     drop(file);
     verify(dest, v)
 }
+#[cfg(windows)]
+fn windows_exe(file: &Path, work: &Path, version: &str) -> Result<()> {
+    use std::io::{Seek, SeekFrom};
+    let mut archive = zip::ZipArchive::new(fs::File::open(file)?)?;
+    let manifest: Value = serde_json::from_reader(archive.by_name("manifest.json")?.take(4096))?;
+    let arch = if cfg!(target_pointer_width = "32") {
+        "win-x86"
+    } else {
+        "win-x64"
+    };
+    if manifest["name"] != "lumadock" || manifest["version"] != version || manifest["arch"] != arch
+    {
+        return Err("发行包版本或架构不匹配".into());
+    }
+    let mut entry = archive.by_name("LumaDock.exe")?;
+    if entry.size() < 64 || entry.size() > 268435456 {
+        return Err("程序长度异常".into());
+    }
+    let mut out = fs::File::options()
+        .create_new(true)
+        .write(true)
+        .read(true)
+        .open(work.join("new.exe"))?;
+    std::io::copy(&mut entry, &mut out)?;
+    out.sync_all()?;
+    out.seek(SeekFrom::Start(0x3c))?;
+    let mut offset = [0; 4];
+    out.read_exact(&mut offset)?;
+    out.seek(SeekFrom::Start(u32::from_le_bytes(offset) as u64))?;
+    let mut pe = [0; 6];
+    out.read_exact(&mut pe)?;
+    let machine = if arch == "win-x86" { 0x14c } else { 0x8664 };
+    if &pe[..4] != b"PE\0\0" || u16::from_le_bytes([pe[4], pe[5]]) != machine {
+        return Err("程序架构不匹配".into());
+    }
+    Ok(())
+}
+
 pub fn prepare(v: &Release, tx: &Sender, cancel: &AtomicBool) -> Result<PathBuf> {
     if Version::parse(&v.version)? <= Version::parse(VERSION)? {
         return Err("目标版本过旧".into());
@@ -140,16 +189,7 @@ pub fn prepare(v: &Release, tx: &Sender, cancel: &AtomicBool) -> Result<PathBuf>
     let path = work.path().join(filename(&v.version));
     fetch(&path, v, tx, cancel)?;
     #[cfg(windows)]
-    {
-        let mut archive = zip::ZipArchive::new(fs::File::open(&path)?)?;
-        let mut entry = archive.by_name("LumaDock.exe")?;
-        if entry.size() == 0 || entry.size() > 268435456 {
-            return Err("程序长度异常".into());
-        }
-        let mut out = fs::File::create_new(work.path().join("new.exe"))?;
-        std::io::copy(&mut entry, &mut out)?;
-        out.sync_all()?;
-    }
+    windows_exe(&path, work.path(), &v.version)?;
     #[cfg(not(windows))]
     {
         let old = release(&format!("tags/v{VERSION}"))?;
@@ -157,6 +197,7 @@ pub fn prepare(v: &Release, tx: &Sender, cancel: &AtomicBool) -> Result<PathBuf>
             return Err("回退包版本不符".into());
         }
         fetch(&work.path().join(filename(VERSION)), &old, tx, cancel)?;
+        fs::write(work.path().join("rollback.sha256"), &old.digest)?;
         for r in [v, &old] {
             let deb = work.path().join(filename(&r.version));
             for (field, expected) in [
@@ -178,6 +219,7 @@ pub fn prepare(v: &Release, tx: &Sender, cancel: &AtomicBool) -> Result<PathBuf>
     if cancel.load(Ordering::Relaxed) {
         return Err("下载已取消".into());
     }
+    fs::write(work.path().join("package.sha256"), &v.digest)?;
     fs::copy(&exe, work.path().join("updater.exe"))?;
     fs::write(work.path().join("version"), &v.version)?;
     Ok(work.keep())
@@ -203,7 +245,13 @@ pub fn confirm(flag: &Path) -> Result<()> {
     Ok(())
 }
 #[cfg(not(windows))]
-fn install_deb(path: &Path) -> Result<()> {
+fn install_deb(path: &Path, hash: &Path) -> Result<()> {
+    let mut file = fs::File::open(path)?;
+    let mut digest = Sha256::new();
+    std::io::copy(&mut file, &mut digest)?;
+    if format!("{:x}", digest.finalize()) != fs::read_to_string(hash)? {
+        return Err("安装前 deb 校验失败".into());
+    }
     if !Command::new("pkexec")
         .args([
             "/usr/bin/apt-get",
@@ -235,6 +283,9 @@ pub fn apply(args: &[OsString]) -> Result<()> {
         return Err("更新目录错误".into());
     }
     let version = fs::read_to_string(work.join("version"))?;
+    if Version::parse(&version)? <= Version::parse(VERSION)? {
+        return Err("目标版本不匹配".into());
+    }
     let pid = pid.to_string_lossy().parse::<u32>()?;
     #[cfg(windows)]
     unsafe {
@@ -271,7 +322,7 @@ pub fn apply(args: &[OsString]) -> Result<()> {
         #[cfg(windows)]
         fs::rename(work.join("new.exe"), target)?;
         #[cfg(not(windows))]
-        install_deb(&work.join(filename(&version)))?;
+        install_deb(&work.join(filename(&version)), &work.join("package.sha256"))?;
         let flag = work.join("started");
         let mut child = Command::new(target).arg("--updated").arg(&flag).spawn()?;
         for _ in 0..240 {
@@ -301,7 +352,7 @@ pub fn apply(args: &[OsString]) -> Result<()> {
                 .args(["-W", "-f=${Version} ${db:Status-Status}", "lumadock"])
                 .output()?;
             if String::from_utf8_lossy(&current.stdout) != format!("{VERSION} installed") {
-                install_deb(&work.join(filename(VERSION)))?;
+                install_deb(&work.join(filename(VERSION)), &work.join("rollback.sha256"))?;
             }
         }
         Command::new(target).arg("--rollback").spawn()?;

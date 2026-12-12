@@ -12,8 +12,10 @@ fn endpoints(address: &str) -> Result<Vec<String>> {
     let mut matches = vec![];
     unsafe {
         let api: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
-        let endpoints =
-            api.EnumAudioEndpoints(eAll, DEVICE_STATE_ACTIVE | DEVICE_STATE_UNPLUGGED)?;
+        let endpoints = api.EnumAudioEndpoints(
+            eAll,
+            DEVICE_STATE(DEVICE_STATE_ACTIVE.0 | DEVICE_STATE_UNPLUGGED.0),
+        )?;
         for n in 0..endpoints.GetCount()? {
             let Ok(end) = endpoints.Item(n) else { continue };
             let Ok(topology) = end.Activate::<IDeviceTopology>(CLSCTX_ALL, None) else {

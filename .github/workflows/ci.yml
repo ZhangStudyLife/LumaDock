@@ -50,6 +50,16 @@ jobs:
           New-Item -Type Directory -Path release, stage | Out-Null
           Copy-Item target/${{ matrix.target }}/release/lumadock.exe stage/LumaDock.exe
           Copy-Item -Recurse LICENSE,LICENSE-liquid-glass,licenses stage/
+          $meta = @{ name = "lumadock"; version = $env:LUMA_VERSION; arch = "${{ matrix.arch }}" }
+          $meta | ConvertTo-Json | Set-Content -Encoding utf8NoBOM stage/manifest.json
+          $exe = Get-Item stage/LumaDock.exe
+          $file = [IO.BinaryReader]::new($exe.OpenRead())
+          try {
+            $file.BaseStream.Position = 0x3c
+            $file.BaseStream.Position = $file.ReadUInt32() + 4
+            $expected = if ("${{ matrix.arch }}" -eq "win-x86") { 0x14c } else { 0x8664 }
+            if ($file.ReadUInt16() -ne $expected) { throw "Wrong executable architecture" }
+          } finally { $file.Dispose() }
           Compress-Archive stage/* "release/LumaDock-$env:LUMA_VERSION-${{ matrix.arch }}.zip"
       - if: runner.os == 'Linux'
         run: bash tools/package-deb.sh "$LUMA_VERSION" target/${{ matrix.target }}/release/lumadock
